@@ -397,6 +397,7 @@ function renderTabHome() {
   $('kpiUpcomingCount').textContent = String(cs.upcoming.length);
   const openRecalls = state.recalls.filter((r) => r.status === '미완료' || r.status === '예약').length;
   $('kpiOpenRecalls').textContent = String(openRecalls);
+  $('kpiRecallMeta').textContent = `총 ${state.recalls.length}건 중`;
 
   $('urgentList').innerHTML = cs.urgent.length
     ? cs.urgent.map((i) => buildCycleCardHtml(i, { compact: true })).join('')
