@@ -1,0 +1,19 @@
+# Personal / local vehicle data exports (never commit)
+local/
+logs/
+data/personal/
+f11-probe-*.json
+f11-backup-*.json
+f11-records-*.csv
+*.csv
+
+# Secrets & env
+.env
+.env.*
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

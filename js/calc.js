@@ -1,0 +1,733 @@
+import { RULE_TYPES, VEHICLE_DEFAULTS } from './config.js';
+
+const MS_PER_DAY = 86400000;
+const AVG_DAYS_PER_MONTH = 30.4375;
+
+export function toNumberOrNull(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  const cleaned = String(v).replace(/,/g, '').trim();
+  if (cleaned === '') return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function toBool(v) {
+  if (v === true || v === 1) return true;
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
+    return s === 'true' || s === '1' || s === 'y' || s === 'yes' || s === '만땅';
+  }
+  return false;
+}
+
+export function normalizeDateStr(v) {
+  if (!v) return '';
+  if (v instanceof Date && !Number.isNaN(v.getTime())) {
+    const y = v.getFullYear();
+    const m = String(v.getMonth() + 1).padStart(2, '0');
+    const d = String(v.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const s = String(v).trim().replace(/\./g, '-').replace(/\//g, '-');
+  const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!m) return s;
+  return `${m[1]}-${String(Number(m[2])).padStart(2, '0')}-${String(Number(m[3])).padStart(2, '0')}`;
+}
+
+export function parseLocalDate(dateStr) {
+  const norm = normalizeDateStr(dateStr);
+  const m = norm.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0, 0);
+}
+
+export function todayLocalStr(refDate = new Date()) {
+  return normalizeDateStr(refDate);
+}
+
+export function diffDays(fromDate, toDate) {
+  const a = fromDate instanceof Date ? fromDate : parseLocalDate(fromDate);
+  const b = toDate instanceof Date ? toDate : parseLocalDate(toDate);
+  if (!a || !b) return null;
+  return Math.round((b.getTime() - a.getTime()) / MS_PER_DAY);
+}
+
+export function addMonthsStr(dateStr, months) {
+  const d = parseLocalDate(dateStr);
+  if (!d || !Number.isFinite(months)) return '';
+  const target = new Date(d.getFullYear(), d.getMonth() + Math.round(months), d.getDate(), 12, 0, 0, 0);
+  return normalizeDateStr(target);
+}
+
+export function formatNumber(n, digits = 0) {
+  if (n === null || n === undefined || Number.isNaN(Number(n))) return '-';
+  return Number(n).toLocaleString('ko-KR', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits
+  });
+}
+
+export function formatKRW(n) {
+  if (n === null || n === undefined || Number.isNaN(Number(n))) return '0원';
+  return `${Math.round(Number(n)).toLocaleString('ko-KR')}원`;
+}
+
+export function isActiveRecord(rec) {
+  return rec && !rec.deleted_at;
+}
+
+export function isFullFill(rec) {
+  if (toBool(rec.is_full)) return true;
+  const pct = toNumberOrNull(rec.after_pct);
+  return pct !== null && pct >= 98;
+}
+
+export function getEffectiveAfterPct(rec) {
+  const pct = toNumberOrNull(rec.after_pct);
+  if (pct !== null && pct >= 0 && pct <= 100) return pct;
+  if (toBool(rec.is_full)) return 100;
+  return null;
+}
+
+/**
+ * Partial-fill corrected fuel economy calculation.
+ *
+ * Correct formula between consecutive fill-ups (i-1 -> i):
+ *   consumedL = curr.liters + ((prevAfterPct - currAfterPct) * tankCapacityL) / 100
+ *
+ * Notes:
+ * - Never confuse missing odometer (null/empty) with 0. Both missing and <= 0 break the chain.
+ * - Intermediate partial fills telescope accurately into the next full-to-full span.
+ */
+export function computeFuelMetrics(records, tankCapacityL = VEHICLE_DEFAULTS.tankCapacityL) {
+  const tankL = toNumberOrNull(tankCapacityL) || VEHICLE_DEFAULTS.tankCapacityL;
+
+  const fuels = (records || [])
+    .filter((r) => isActiveRecord(r) && String(r.category || '').trim() === '주유')
+    .map((r) => {
+      const odo = toNumberOrNull(r.odometer_km);
+      const liters = toNumberOrNull(r.liters);
+      const amount = toNumberOrNull(r.amount) || 0;
+      const rawUnit = toNumberOrNull(r.unit_price);
+      const unitPrice = rawUnit !== null && rawUnit > 0
+        ? rawUnit
+        : (liters && liters > 0 && amount > 0 ? Math.round(amount / liters) : null);
+      const afterPct = getEffectiveAfterPct(r);
+      const full = isFullFill(r);
+      return {
+        raw: r,
+        id: r.id || r.tx_id || '',
+        date: normalizeDateStr(r.date),
+        odometer_km: odo !== null && odo > 0 ? odo : null,
+        missingOdo: odo === null || odo <= 0,
+        liters: liters !== null && liters > 0 ? liters : null,
+        amount,
+        unit_price: unitPrice,
+        after_pct: afterPct,
+        is_full: full,
+        created_at: r.created_at || ''
+      };
+    })
+    .sort((a, b) => {
+      const d = a.date.localeCompare(b.date);
+      if (d !== 0) return d;
+      if (a.odometer_km !== null && b.odometer_km !== null && a.odometer_km !== b.odometer_km) {
+        return a.odometer_km - b.odometer_km;
+      }
+      return String(a.created_at).localeCompare(String(b.created_at));
+    });
+
+  const points = [];
+  let prev = null;
+  let lastFull = null;
+  let pendingPartialLiters = 0;
+  let spanValid = false;
+
+  for (let i = 0; i < fuels.length; i++) {
+    const cur = fuels[i];
+    const pt = {
+      ...cur,
+      deltaKm: null,
+      consumedL: null,
+      kmPerL: null,
+      isEstimated: false,
+      chainBreak: false,
+      breakReason: null,
+      confirmedSpanKmL: null,
+      confirmedSpanKm: null,
+      confirmedSpanL: null
+    };
+
+    if (cur.missingOdo) {
+      pt.chainBreak = true;
+      pt.breakReason = '주행거리 미입력';
+      // Break both segment and full-to-full span chains
+      prev = null;
+      lastFull = null;
+      pendingPartialLiters = 0;
+      spanValid = false;
+      points.push(pt);
+      continue;
+    }
+
+    if (prev !== null) {
+      const deltaKm = cur.odometer_km - prev.odometer_km;
+      if (deltaKm <= 0) {
+        pt.chainBreak = true;
+        pt.breakReason = '주행거리 역전/동일';
+      } else if (cur.liters === null) {
+        pt.chainBreak = true;
+        pt.breakReason = '주유량 누락';
+      } else if (prev.after_pct !== null && cur.after_pct !== null) {
+        const consumedL = cur.liters + ((prev.after_pct - cur.after_pct) * tankL) / 100;
+        if (consumedL > 0.5) {
+          const kmPerL = deltaKm / consumedL;
+          // Sanity clamp check: flag wildly implausible values rather than polluting chart
+          if (kmPerL >= 2 && kmPerL <= 40) {
+            pt.deltaKm = deltaKm;
+            pt.consumedL = Number(consumedL.toFixed(2));
+            pt.kmPerL = Number(kmPerL.toFixed(2));
+            pt.isEstimated = !(prev.is_full && cur.is_full);
+          } else {
+            pt.chainBreak = true;
+            pt.breakReason = '보정연비 이상치';
+          }
+        } else {
+          pt.chainBreak = true;
+          pt.breakReason = '보정주유량 <= 0';
+        }
+      } else if (prev.is_full && cur.is_full) {
+        const kmPerL = deltaKm / cur.liters;
+        if (kmPerL >= 2 && kmPerL <= 40) {
+          pt.deltaKm = deltaKm;
+          pt.consumedL = Number(cur.liters.toFixed(2));
+          pt.kmPerL = Number(kmPerL.toFixed(2));
+          pt.isEstimated = false;
+        }
+      } else {
+        pt.breakReason = '잔량% 미입력';
+      }
+    } else if (i > 0) {
+      pt.chainBreak = true;
+      pt.breakReason = '직전 주행거리 누락';
+    }
+
+    // Track confirmed full-to-full spans across intermediate partial fills
+    if (cur.is_full && cur.liters !== null) {
+      if (spanValid && lastFull !== null) {
+        const spanKm = cur.odometer_km - lastFull.odometer_km;
+        const spanL = pendingPartialLiters + cur.liters;
+        if (spanKm > 0 && spanL > 0) {
+          const spanEff = spanKm / spanL;
+          if (spanEff >= 2 && spanEff <= 40) {
+            pt.confirmedSpanKm = spanKm;
+            pt.confirmedSpanL = Number(spanL.toFixed(2));
+            pt.confirmedSpanKmL = Number(spanEff.toFixed(2));
+          }
+        }
+      }
+      lastFull = cur;
+      pendingPartialLiters = 0;
+      spanValid = true;
+    } else if (spanValid && cur.liters !== null) {
+      pendingPartialLiters += cur.liters;
+    } else {
+      spanValid = false;
+      pendingPartialLiters = 0;
+    }
+
+    prev = cur;
+    points.push(pt);
+  }
+
+  const confirmedPoints = points.filter((p) => p.confirmedSpanKmL !== null);
+  const validEffPoints = points.filter((p) => p.kmPerL !== null);
+  const pricePoints = points.filter((p) => p.unit_price !== null && p.unit_price > 0);
+
+  const avgConfirmedKmL = confirmedPoints.length
+    ? confirmedPoints.reduce((s, p) => s + p.confirmedSpanKm, 0) /
+      confirmedPoints.reduce((s, p) => s + p.confirmedSpanL, 0)
+    : null;
+
+  const avgCorrectedKmL = validEffPoints.length
+    ? validEffPoints.reduce((s, p) => s + p.deltaKm, 0) /
+      validEffPoints.reduce((s, p) => s + p.consumedL, 0)
+    : null;
+
+  const latestEff = [...points].reverse().find((p) => p.kmPerL !== null) || null;
+  const latestPrice = pricePoints.length ? pricePoints[pricePoints.length - 1].unit_price : null;
+  const avgPrice = pricePoints.length
+    ? pricePoints.reduce((s, p) => s + p.unit_price, 0) / pricePoints.length
+    : null;
+  const minPrice = pricePoints.length ? Math.min(...pricePoints.map((p) => p.unit_price)) : null;
+  const maxPrice = pricePoints.length ? Math.max(...pricePoints.map((p) => p.unit_price)) : null;
+  const totalLiters = points.reduce((s, p) => s + (p.liters || 0), 0);
+  const totalFuelAmount = points.reduce((s, p) => s + p.amount, 0);
+
+  return {
+    tankCapacityL: tankL,
+    points,
+    byId: Object.fromEntries(points.map((p) => [p.id, p])),
+    summary: {
+      count: points.length,
+      confirmedCount: confirmedPoints.length,
+      missingOdoCount: points.filter((p) => p.missingOdo).length,
+      avgConfirmedKmL: avgConfirmedKmL !== null ? Number(avgConfirmedKmL.toFixed(2)) : null,
+      avgCorrectedKmL: avgCorrectedKmL !== null ? Number(avgCorrectedKmL.toFixed(2)) : null,
+      latestKmL: latestEff ? latestEff.kmPerL : null,
+      latestIsEstimated: latestEff ? latestEff.isEstimated : false,
+      latestPrice,
+      avgPrice: avgPrice !== null ? Math.round(avgPrice) : null,
+      minPrice,
+      maxPrice,
+      totalLiters: Number(totalLiters.toFixed(1)),
+      totalFuelAmount
+    }
+  };
+}
+
+/**
+ * Preview fuel efficiency for a new/edited fuel record in the entry form.
+ */
+export function previewFuelEntry(draft, records, tankCapacityL = VEHICLE_DEFAULTS.tankCapacityL) {
+  const tempId = '__draft_preview__';
+  const tempRec = {
+    ...draft,
+    id: draft.id || tempId,
+    category: '주유',
+    created_at: new Date().toISOString()
+  };
+  const filtered = (records || []).filter((r) => isActiveRecord(r) && r.id !== tempRec.id);
+  filtered.push(tempRec);
+  const metrics = computeFuelMetrics(filtered, tankCapacityL);
+  return metrics.byId[tempRec.id] || null;
+}
+
+/**
+ * Parse MM-DD into { month, day }.
+ */
+function parseMmDd(mmdd) {
+  const m = String(mmdd || '').trim().match(/^(\d{1,2})-(\d{1,2})$/);
+  if (!m) return null;
+  return { month: Number(m[1]), day: Number(m[2]) };
+}
+
+function makeDateStr(year, month, day) {
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/**
+ * Derive latest matching active record per part_code (Single Source of Truth).
+ */
+export function buildLatestRecordByPartCode(records) {
+  const map = new Map();
+  for (const r of records || []) {
+    if (!isActiveRecord(r)) continue;
+    const code = String(r.part_code || '').trim();
+    if (!code) continue;
+    const recDate = normalizeDateStr(r.date);
+    const recKm = toNumberOrNull(r.odometer_km);
+    const prev = map.get(code);
+    if (!prev) {
+      map.set(code, { date: recDate, km: recKm, record: r });
+      continue;
+    }
+    const cmp = recDate.localeCompare(prev.date);
+    if (cmp > 0 || (cmp === 0 && (recKm || 0) >= (prev.km || 0))) {
+      map.set(code, {
+        date: recDate || prev.date,
+        km: recKm !== null && recKm > 0 ? recKm : prev.km,
+        record: r
+      });
+    }
+  }
+  return map;
+}
+
+/**
+ * Evaluate maintenance & admin schedule statuses with SSOT derivation from `records`.
+ */
+export function computeCycleStatuses(
+  cycles,
+  records,
+  currentOdometerKm,
+  todayDate = new Date()
+) {
+  const todayStr = todayLocalStr(todayDate);
+  const today = parseLocalDate(todayStr);
+  const curKm = toNumberOrNull(currentOdometerKm) || VEHICLE_DEFAULTS.initialOdometerKm;
+  const latestMap = buildLatestRecordByPartCode(records);
+
+  const items = (cycles || []).map((c) => {
+    const rule = String(c.rule_type || RULE_TYPES.RELATIVE).toUpperCase();
+    const matched = latestMap.get(String(c.part_code || '').trim());
+    const lastDate = matched?.date || normalizeDateStr(c.last_date) || '';
+    const lastKm = (matched?.km !== null && matched?.km !== undefined && matched.km > 0)
+      ? matched.km
+      : (toNumberOrNull(c.last_km) || null);
+    const sourceIsRecord = Boolean(matched);
+
+    const intervalKm = toNumberOrNull(c.interval_km);
+    const intervalMonths = toNumberOrNull(c.interval_months);
+
+    const res = {
+      ...c,
+      rule_type: rule,
+      last_date: lastDate,
+      last_km: lastKm,
+      sourceIsRecord,
+      interval_km: intervalKm,
+      interval_months: intervalMonths,
+      kmElapsed: null,
+      kmRemaining: null,
+      kmPct: null,
+      nextDueKm: null,
+      daysElapsed: null,
+      daysRemaining: null,
+      timePct: null,
+      nextDueDate: '',
+      windowState: null, // 'before' | 'open' | 'overdue'
+      windowStartDate: '',
+      windowEndDate: '',
+      maxPct: 0,
+      bucket: 'ok', // 'urgent' | 'upcoming' | 'ok' | 'none'
+      overdue: false
+    };
+
+    if (rule === RULE_TYPES.NONE) {
+      res.bucket = 'none';
+      return res;
+    }
+
+    if (rule === RULE_TYPES.FIXED_ANNUAL) {
+      const md = parseMmDd(c.fixed_mmdd);
+      if (md) {
+        const y = today.getFullYear();
+        let targetYear = y;
+        // If paid/completed in year `y` (even early, e.g., Jan 16 for Jan 31),
+        // the next fixed deadline is ALWAYS next year's MM-DD.
+        const lastYear = lastDate ? Number(lastDate.slice(0, 4)) : null;
+        if (lastYear !== null && lastYear >= y) {
+          targetYear = y + 1;
+        }
+        res.nextDueDate = makeDateStr(targetYear, md.month, md.day);
+        res.daysRemaining = diffDays(today, res.nextDueDate);
+        if (lastDate) {
+          res.daysElapsed = diffDays(lastDate, today);
+        }
+        const cycleProgress = res.daysRemaining !== null
+          ? Math.max(0, Math.min(130, ((365 - res.daysRemaining) / 365) * 100))
+          : 0;
+        res.timePct = Number(cycleProgress.toFixed(1));
+        res.maxPct = res.timePct;
+        res.overdue = res.daysRemaining !== null && res.daysRemaining < 0;
+      }
+    } else if (rule === RULE_TYPES.WINDOW_BIENNIAL) {
+      const smd = parseMmDd(c.window_start_mmdd || '01-01');
+      const emd = parseMmDd(c.window_end_mmdd || '12-31');
+      if (smd && emd) {
+        const baseYear = toNumberOrNull(c.base_year);
+        const lastYear = lastDate ? Number(lastDate.slice(0, 4)) : null;
+        let targetYear;
+        if (lastYear !== null) {
+          targetYear = lastYear + 2;
+        } else if (baseYear !== null) {
+          targetYear = baseYear;
+        } else {
+          targetYear = today.getFullYear();
+        }
+        const startStr = makeDateStr(targetYear, smd.month, smd.day);
+        const endStr = makeDateStr(targetYear, emd.month, emd.day);
+        res.windowStartDate = startStr;
+        res.windowEndDate = endStr;
+        res.nextDueDate = endStr;
+        const dStart = diffDays(today, startStr);
+        const dEnd = diffDays(today, endStr);
+        res.daysRemaining = dEnd;
+        if (dEnd < 0) {
+          res.windowState = 'overdue';
+          res.overdue = true;
+          res.timePct = 100;
+        } else if (dStart <= 0 && dEnd >= 0) {
+          res.windowState = 'open';
+          const totalWin = Math.max(1, diffDays(startStr, endStr));
+          res.timePct = Number(Math.max(5, Math.min(100, ((totalWin - dEnd) / totalWin) * 100)).toFixed(1));
+        } else {
+          res.windowState = 'before';
+          res.timePct = Number(Math.max(0, Math.min(100, ((730 - dStart) / 730) * 100)).toFixed(1));
+        }
+        res.maxPct = res.timePct;
+      }
+    } else {
+      // RELATIVE
+      if (intervalKm && intervalKm > 0 && lastKm !== null) {
+        res.kmElapsed = Math.max(0, curKm - lastKm);
+        res.nextDueKm = lastKm + intervalKm;
+        res.kmRemaining = res.nextDueKm - curKm;
+        res.kmPct = Number(((res.kmElapsed / intervalKm) * 100).toFixed(1));
+        if (res.kmRemaining < 0) res.overdue = true;
+      }
+      if (intervalMonths && intervalMonths > 0 && lastDate) {
+        const totalDays = intervalMonths * AVG_DAYS_PER_MONTH;
+        res.nextDueDate = addMonthsStr(lastDate, intervalMonths);
+        res.daysElapsed = Math.max(0, diffDays(lastDate, today));
+        res.daysRemaining = diffDays(today, res.nextDueDate);
+        res.timePct = Number(((res.daysElapsed / totalDays) * 100).toFixed(1));
+        if (res.daysRemaining < 0) res.overdue = true;
+      }
+      res.maxPct = Math.max(res.kmPct || 0, res.timePct || 0);
+    }
+
+    // Bucket assignment for Tab 2 (홈·할 일)
+    if (
+      res.overdue ||
+      res.windowState === 'open' ||
+      (res.daysRemaining !== null && res.daysRemaining <= 90) ||
+      (res.kmPct !== null && res.kmPct >= 85)
+    ) {
+      res.bucket = 'urgent';
+    } else if (
+      (res.daysRemaining !== null && res.daysRemaining <= 180) ||
+      (res.kmPct !== null && res.kmPct >= 70)
+    ) {
+      res.bucket = 'upcoming';
+    } else {
+      res.bucket = 'ok';
+    }
+
+    return res;
+  });
+
+  // Sort active items by urgency first
+  const sortByUrgency = (a, b) => {
+    if (a.overdue !== b.overdue) return a.overdue ? -1 : 1;
+    if (a.windowState === 'open' && b.windowState !== 'open') return -1;
+    if (b.windowState === 'open' && a.windowState !== 'open') return 1;
+    const da = a.daysRemaining ?? 99999;
+    const db = b.daysRemaining ?? 99999;
+    if (Math.max(a.maxPct, b.maxPct) >= 70 && Math.abs(b.maxPct - a.maxPct) > 0.1) {
+      return b.maxPct - a.maxPct;
+    }
+    return da - db;
+  };
+
+  return {
+    all: items,
+    urgent: items.filter((i) => i.bucket === 'urgent').sort(sortByUrgency),
+    upcoming: items.filter((i) => i.bucket === 'upcoming').sort(sortByUrgency),
+    ok: items.filter((i) => i.bucket === 'ok').sort(sortByUrgency),
+    none: items.filter((i) => i.bucket === 'none')
+  };
+}
+
+/**
+ * Compute spend summary by category (0-won recalls/warranty safely allowed).
+ */
+export function computeSpendSummary(records) {
+  const active = (records || []).filter(isActiveRecord);
+  const byCat = new Map();
+  let total = 0;
+
+  for (const r of active) {
+    const cat = String(r.category || '기타').trim() || '기타';
+    const amt = Math.max(0, toNumberOrNull(r.amount) || 0);
+    total += amt;
+    const prev = byCat.get(cat) || { category: cat, amount: 0, count: 0 };
+    prev.amount += amt;
+    prev.count += 1;
+    byCat.set(cat, prev);
+  }
+
+  const categories = Array.from(byCat.values())
+    .map((c) => ({
+      ...c,
+      pct: total > 0 ? Number(((c.amount / total) * 100).toFixed(1)) : 0
+    }))
+    .sort((a, b) => b.amount - a.amount);
+
+  return {
+    totalAmount: Math.round(total),
+    recordCount: active.length,
+    zeroCostCount: active.filter((r) => (toNumberOrNull(r.amount) || 0) === 0).length,
+    categories
+  };
+}
+
+/**
+ * Collect distinct categories preserving defaults first, then any custom categories from Sheet.
+ */
+export function collectCategories(defaultCategories, records) {
+  const seen = new Set(defaultCategories);
+  const result = [...defaultCategories];
+  for (const r of records || []) {
+    if (!isActiveRecord(r)) continue;
+    const cat = String(r.category || '').trim();
+    if (cat && !seen.has(cat)) {
+      seen.add(cat);
+      result.push(cat);
+    }
+  }
+  return result;
+}
+
+/**
+ * Determine highest known odometer from records & OBD scans.
+ */
+export function detectMaxOdometer(records, obdScans, fallbackKm = VEHICLE_DEFAULTS.initialOdometerKm) {
+  let maxKm = toNumberOrNull(fallbackKm) || VEHICLE_DEFAULTS.initialOdometerKm;
+  for (const r of records || []) {
+    if (!isActiveRecord(r)) continue;
+    const km = toNumberOrNull(r.odometer_km);
+    if (km !== null && km > maxKm) maxKm = km;
+  }
+  for (const s of obdScans || []) {
+    const km = toNumberOrNull(s.odometer_km);
+    if (km !== null && km > maxKm) maxKm = km;
+  }
+  return Math.round(maxKm);
+}
+
+/**
+ * RFC-4180 CSV parser supporting quoted fields, commas, CRLF/LF, and BOM.
+ */
+export function parseCsv(csvText) {
+  const text = String(csvText || '').replace(/^\uFEFF/, '');
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        field += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        row.push(field);
+        field = '';
+      } else if (ch === '\r' && next === '\n') {
+        row.push(field);
+        rows.push(row);
+        row = [];
+        field = '';
+        i++;
+      } else if (ch === '\n' || ch === '\r') {
+        row.push(field);
+        rows.push(row);
+        row = [];
+        field = '';
+      } else {
+        field += ch;
+      }
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+
+  return rows.filter((r) => r.some((cell) => String(cell).trim() !== ''));
+}
+
+const CSV_HEADER_ALIASES = {
+  date: 'date', '날짜': 'date', '일자': 'date', '일시': 'date',
+  category: 'category', '카테고리': 'category', '분류': 'category', '구분': 'category',
+  part_code: 'part_code', '부품코드': 'part_code', '항목코드': 'part_code',
+  title: 'title', '항목': 'title', '내용': 'title', '제목': 'title', '품목': 'title',
+  amount: 'amount', '금액': 'amount', '비용': 'amount', '결제금액': 'amount',
+  odometer_km: 'odometer_km', '주행거리': 'odometer_km', '누적거리': 'odometer_km', '거리': 'odometer_km', 'km': 'odometer_km',
+  liters: 'liters', '주유량': 'liters', '리터': 'liters', 'l': 'liters',
+  unit_price: 'unit_price', '단가': 'unit_price', '리터당': 'unit_price',
+  after_pct: 'after_pct', '잔량후%': 'after_pct', '주유후잔량': 'after_pct', '잔량%': 'after_pct',
+  is_full: 'is_full', '만땅': 'is_full', '가득': 'is_full', '가득여부': 'is_full',
+  vendor: 'vendor', '업체': 'vendor', '정비소': 'vendor', '주유소': 'vendor', '장소': 'vendor',
+  memo: 'memo', '메모': 'memo', '비고': 'memo',
+  source: 'source', '출처': 'source',
+  recall_id: 'recall_id', '리콜id': 'recall_id', '리콜번호': 'recall_id',
+  tx_id: 'tx_id',
+  id: 'id'
+};
+
+export function parseCsvRecords(csvText) {
+  const rows = parseCsv(csvText);
+  if (rows.length < 2) return [];
+
+  const headerRow = rows[0].map((h) => {
+    const key = String(h || '').trim().toLowerCase().replace(/\s+/g, '');
+    return CSV_HEADER_ALIASES[key] || String(h || '').trim();
+  });
+
+  const out = [];
+  for (let i = 1; i < rows.length; i++) {
+    const raw = rows[i];
+    const obj = {};
+    headerRow.forEach((col, idx) => {
+      if (!col) return;
+      obj[col] = raw[idx] !== undefined ? String(raw[idx]).trim() : '';
+    });
+
+    const date = normalizeDateStr(obj.date);
+    const amount = toNumberOrNull(obj.amount);
+    const odo = toNumberOrNull(obj.odometer_km);
+    const liters = toNumberOrNull(obj.liters);
+    const unitPrice = toNumberOrNull(obj.unit_price);
+    const afterPct = toNumberOrNull(obj.after_pct);
+
+    out.push({
+      id: obj.id || `imp_${Date.now()}_${i}`,
+      tx_id: obj.tx_id || `imp_${date}_${i}_${Math.round(amount || 0)}`,
+      date: date || todayLocalStr(),
+      category: obj.category || '기타',
+      part_code: obj.part_code || '',
+      title: obj.title || obj.category || '기록',
+      amount: amount !== null ? Math.max(0, amount) : 0,
+      odometer_km: odo !== null && odo > 0 ? odo : null,
+      liters: liters !== null && liters > 0 ? liters : null,
+      unit_price: unitPrice !== null && unitPrice > 0 ? unitPrice : null,
+      after_pct: afterPct !== null && afterPct >= 0 && afterPct <= 100 ? afterPct : null,
+      is_full: toBool(obj.is_full),
+      vendor: obj.vendor || '',
+      memo: obj.memo || '',
+      source: obj.source || 'import',
+      recall_id: obj.recall_id || '',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      deleted_at: ''
+    });
+  }
+  return out;
+}
+
+export function exportToCsv(rows, columns) {
+  const esc = (v) => {
+    const s = v === null || v === undefined ? '' : String(v);
+    if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+  const header = columns.map(esc).join(',');
+  const body = (rows || []).map((r) => columns.map((c) => esc(r[c])).join(',')).join('\r\n');
+  return `\uFEFF${header}\r\n${body}`;
+}
+
+export function generateUuid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
