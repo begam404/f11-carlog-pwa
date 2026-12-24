@@ -46,3 +46,13 @@ MOST2-LIVE와 Vgate 등 외부 스캐너는 BMW 테스터 주소 `0x6F1`을 공�
 - 공식:
   `구간 소비량 = 이번 주유량 + (직전 주유후% - 이번 주유후%) × 탱크용량 / 100`
 - 주행거리가 비어 있거나(`null`) `0` 이하인 경우 구간 체인을 자동 단절해 이상치 스파이크를 방지합니다.
+
+## 6. 현재 동기화·연계 상태 (2026-12-24)
+
+- **공개 PWA**: `begam404/f11-carlog-pwa` — `sw.js` 캐시 `f11-carlog-v4`, `71875bd` 기반 코드 + 문서 동기화(`gas/SHEET_SCHEMA.md`, 이 README).
+- **라이브 GAS API**: `F11 차계부 API` **배포 버전 3** — 시트 `v2.0` 5탭(`설정`·`기록`·`교환주기`·`리콜`·`OBD스캔`) 적응형, `OBD스캔` **28열**, `normalizeObdPayload_` 별칭 정규화, `append_obd` 응답에 `tx_id` 반환. 레포의 `gas/Code.gs`는 v1 템플릿이므로 **라이브 Apps Script에 덮어쓰지 말 것** (28열 스키마·계약은 [`gas/SHEET_SCHEMA.md`](./gas/SHEET_SCHEMA.md)).
+- **Android 로거 연계**: `musa-lab-hm/f11-obd-logger` `219a033` (`v0.4-fieldtest`, GHA run `51556483961` success, JVM `48/48 PASS`).
+  - 주행 중: 표준 OBD-II 전용(`0x6F1` 0회)
+  - 선행 주행 후 주차(`차속 0 + RPM 0` 지속) 알림에서 사용자 확인 시 단건 `0x6F1` 풀링(`KOMBI 22D10D`, `VTG 224003`, `EGS/DDE`) → `append_obd` 28열 적재
+- **실차 프로브 v2 결과 요약(민감정보 제외)**: `KOMBI(60) 22D10D` 멀티프레임 응답 정상(`ATFC` 적용 시 정상 파싱), `VTG(19) 224003` 긍정 응답, `EGS(18)`·`DDE(12)`는 시동 OFF(`RPM 0`)에서 `NO DATA` — 추후 시동 ON + `probe-pause` 상태에서 1회 확인 후 `probe.html` 졸업.
+- 공개 레포에는 차량번호·VIN·토큰·`/exec` URL·시트 ID·실제 주행거리 등 개인정보/비밀값을 적지 않습니다.
