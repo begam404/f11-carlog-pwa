@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#0b111b">
+  <meta name="theme-color" content="#0A192F">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>F11 525d 차계부·교환주기·OBD</title>
+  <title>차계부</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
   <link rel="apple-touch-icon" href="./icons/icon.svg">
@@ -18,16 +18,22 @@
       <div class="brand">
         <div class="brand-title">
           <span class="m-bars"><span class="b1"></span><span class="b2"></span><span class="b3"></span></span>
-          <span>F11 525d xDrive</span>
+          <span>차계부</span>
         </div>
-        <div class="brand-sub" id="headerSub">F11 525d · 70L</div>
       </div>
       <div class="header-actions">
         <button id="syncPill" class="sync-pill demo" title="동기화 상태 / 수동 동기화">
           <span class="dot"></span>
-          <span id="syncText">로컬 데모</span>
+          <span id="syncText">로컬</span>
         </button>
-        <button id="btnSettings" class="icon-btn" aria-label="설정">⚙</button>
+        <button id="btnSettings" class="icon-btn" aria-label="설정">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true">
+            <path d="M4 6h16M4 12h16M4 18h16"/>
+            <rect x="14" y="4" width="4" height="4"/>
+            <rect x="7" y="10" width="4" height="4"/>
+            <rect x="12" y="16" width="4" height="4"/>
+          </svg>
+        </button>
       </div>
     </div>
   </header>
@@ -39,39 +45,39 @@
     <section id="tab-fuel" class="tab-panel active">
       <div class="kpi-grid">
         <div class="kpi-box">
-          <div class="kpi-label">만땅 확정 평균연비</div>
-          <div class="kpi-value emerald" id="kpiConfirmedEff">-</div>
-          <div class="kpi-meta" id="kpiConfirmedMeta">만땅 스팬 0건</div>
+          <div class="kpi-label">평균 연비</div>
+          <div class="kpi-value emerald num" id="kpiConfirmedEff">-</div>
+          <div class="kpi-meta" id="kpiConfirmedMeta">-</div>
         </div>
         <div class="kpi-box">
-          <div class="kpi-label">최근 보정 구간연비</div>
-          <div class="kpi-value sky" id="kpiLatestEff">-</div>
-          <div class="kpi-meta" id="kpiLatestEffMeta">탱크 70L 보정식</div>
+          <div class="kpi-label">최근 연비</div>
+          <div class="kpi-value info num" id="kpiLatestEff">-</div>
+          <div class="kpi-meta" id="kpiLatestEffMeta">-</div>
         </div>
         <div class="kpi-box">
           <div class="kpi-label">최근 주유 단가</div>
-          <div class="kpi-value amber" id="kpiLatestPrice">-</div>
+          <div class="kpi-value amber num" id="kpiLatestPrice">-</div>
           <div class="kpi-meta" id="kpiAvgPriceMeta">평균 -</div>
         </div>
         <div class="kpi-box">
-          <div class="kpi-label">총 누적 지출</div>
-          <div class="kpi-value" id="kpiTotalSpend">0원</div>
-          <div class="kpi-meta" id="kpiTotalCount">0건</div>
+          <div class="kpi-label">총 주행거리</div>
+          <div class="kpi-value num" id="kpiTotalOdo">0 km</div>
+          <div class="kpi-meta" id="kpiTotalOdoMeta">-</div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">구간 연비 추이 (km/L)</h2>
-          <span class="card-sub" id="fuelFormulaSub">직전후% - 이번후% 보정</span>
+          <h2 class="card-title">최근 주유별 연비 (km/L)</h2>
+          <span class="card-sub num" id="fuelFormulaSub">-</span>
         </div>
         <div id="fuelEconomyChart" class="chart-wrap"></div>
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">경유 단가 추이 (원/L)</h2>
-          <span class="card-sub" id="priceRangeSub">-</span>
+          <h2 class="card-title">최근 주유 단가 · 금액</h2>
+          <span class="card-sub num" id="priceRangeSub">-</span>
         </div>
         <div id="unitPriceChart" class="chart-wrap"></div>
       </div>
@@ -79,18 +85,19 @@
       <div class="card">
         <div class="card-header">
           <h2 class="card-title">카테고리별 지출</h2>
-          <span class="card-sub" id="zeroCostNote"></span>
+          <span class="card-sub num" id="spendTotalSub">-</span>
         </div>
         <div id="categorySpendChart"></div>
+        <div class="field-hint" id="zeroCostNote" style="margin-top:8px"></div>
       </div>
 
       <div class="card">
         <div class="card-header">
           <h2 class="card-title">전체 기록</h2>
-          <span class="card-sub" id="filteredCount">0건</span>
+          <span class="card-sub num" id="filteredCount">0건</span>
         </div>
         <div id="categoryChips" class="chip-row" style="margin-bottom:8px"></div>
-        <input id="recordSearch" class="search-input" type="search" placeholder="항목, 업체, 메모 검색..." style="margin-bottom:10px">
+        <input id="recordSearch" class="search-input" type="search" placeholder="항목, 업체, 메모 검색" style="margin-bottom:10px">
         <div id="recordList" class="list"></div>
       </div>
     </section>
@@ -99,8 +106,9 @@
     <section id="tab-home" class="tab-panel">
       <div class="odo-bar">
         <div>
-          <div style="font-size:11px;color:#94a3b8">현재 누적 주행거리</div>
-          <div class="odo-val" id="homeOdoVal">0 km</div>
+          <div class="odo-label">현재 누적 주행거리</div>
+          <div class="odo-val num" id="homeOdoVal">0 km</div>
+          <div class="odo-date num" id="homeOdoDate">최근 입력: -</div>
         </div>
         <button id="btnEditOdo" class="btn sm primary">주행거리 수정</button>
       </div>
@@ -108,32 +116,32 @@
       <div class="kpi-grid cols-3">
         <div class="kpi-box">
           <div class="kpi-label">3개월 이내</div>
-          <div class="kpi-value rose" id="kpiUrgentCount">0</div>
-          <div class="kpi-meta">긴급·기간내</div>
+          <div class="kpi-value amber num" id="kpiUrgentCount">0</div>
+          <div class="kpi-meta">확인 시기</div>
         </div>
         <div class="kpi-box">
           <div class="kpi-label">4~6개월</div>
-          <div class="kpi-value amber" id="kpiUpcomingCount">0</div>
-          <div class="kpi-meta">예정 항목</div>
+          <div class="kpi-value info num" id="kpiUpcomingCount">0</div>
+          <div class="kpi-meta">미리 준비</div>
         </div>
         <div class="kpi-box">
           <div class="kpi-label">미완료 리콜</div>
-          <div class="kpi-value sky" id="kpiOpenRecalls">0</div>
+          <div class="kpi-value num" id="kpiOpenRecalls">0</div>
           <div class="kpi-meta" id="kpiRecallMeta">총 0건 중</div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">3개월 이내 · 긴급 할 일</h2>
-          <span class="card-sub">체크 시 기록 저장 + 주기 자동 재계산</span>
+          <h2 class="card-title">가까운 할 일 (3개월 이내)</h2>
+          <span class="card-sub">완료 시 기록 저장 · 주기 재계산</span>
         </div>
         <div id="urgentList" class="list"></div>
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">4~6개월 예정</h2>
+          <h2 class="card-title">여유 있게 준비 (4~6개월)</h2>
           <span class="card-sub">D-91~180 또는 70~84%</span>
         </div>
         <div id="upcomingList" class="list"></div>
@@ -142,14 +150,38 @@
       <div class="card">
         <div class="card-header">
           <h2 class="card-title">행정 일정 요약</h2>
-          <span class="card-sub">고정 기한·유효기간 창</span>
+          <span class="card-sub">고정 기한 · 유효기간 창</span>
         </div>
         <div id="adminSummaryList" class="list"></div>
       </div>
     </section>
 
-    <!-- TAB 3: 교환주기·리콜 -->
+    <!-- TAB 3: 정비 -->
     <section id="tab-cycles" class="tab-panel">
+      <div class="card" id="notableCard">
+        <div class="card-header">
+          <h2 class="card-title">눈에 띄는 로그</h2>
+          <span class="card-sub num" id="notableCount"></span>
+        </div>
+        <div id="notableLogs" class="list"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">OBD 분석 요약</h2>
+          <span class="card-sub num" id="obdAnalysisMeta"></span>
+        </div>
+        <div id="obdAnalysisSummary"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">최근 정비 · OBD 로그</h2>
+          <span class="card-sub num" id="recentLogsCount"></span>
+        </div>
+        <div id="recentLogsList" class="list"></div>
+      </div>
+
       <div class="segmented" role="tablist">
         <button data-subtab="periodic" class="active">교환주기</button>
         <button data-subtab="none">주기없음</button>
@@ -158,8 +190,8 @@
 
       <div id="subtab-periodic" class="card">
         <div class="card-header">
-          <h2 class="card-title">파츠별 교환주기 (거리/기간 듀얼 게이지)</h2>
-          <button id="btnAddCycle" class="btn sm primary">+ 항목</button>
+          <h2 class="card-title">파츠별 교환주기</h2>
+          <button id="btnAddCycle" class="btn sm primary">항목 추가</button>
         </div>
         <div id="cyclePeriodicList" class="list"></div>
       </div>
@@ -167,7 +199,7 @@
       <div id="subtab-none" class="card hidden">
         <div class="card-header">
           <h2 class="card-title">주기없음 항목</h2>
-          <span class="card-sub">외장 수리·단발 작업</span>
+          <span class="card-sub">외장 수리 · 단발 작업</span>
         </div>
         <div id="cycleNoneList" class="list"></div>
       </div>
@@ -175,111 +207,102 @@
       <div id="subtab-recalls" class="card hidden">
         <div class="card-header">
           <h2 class="card-title">리콜 현황</h2>
-          <button id="btnAddRecall" class="btn sm primary">+ 리콜</button>
+          <button id="btnAddRecall" class="btn sm primary">리콜 추가</button>
         </div>
         <div id="recallList" class="list"></div>
       </div>
     </section>
 
-    <!-- TAB 4: OBD 스캔 -->
+    <!-- TAB 4: OBD -->
     <section id="tab-obd" class="tab-panel">
-      <div class="banner warn">
-        <div>
-          <strong>MOST2-LIVE 공존 안내</strong><br>
-          차량 HU_NBT의 <code>RC3-MOST2-LIVE</code>가 내부 MOST 터널로 DDE <code>2C 01 F303</code> 동적 묶음을 주기적으로 사용합니다. 기본 스캔은 충돌 없는 <strong>표준 OBD-II + 정적 UDS(KOMBI/EGS/VTG)</strong>만 수행합니다.
+      <div class="obd-action-card">
+        <div class="obd-action-title">주행요약 파일 가져오기</div>
+        <input type="file" id="tripJsonFile" accept=".json,application/json" multiple class="file-input-native hidden">
+        <div class="file-pick-row">
+          <label for="tripJsonFile" class="btn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
+            <span>파일 선택</span>
+          </label>
+          <span id="tripFileName" class="file-name">선택된 파일 없음</span>
         </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">HU_NBT 주행 요약 가져오기 (1행 압축)</h2>
-          <span class="badge sky">충돌 0%</span>
-        </div>
-        <div class="field-hint" style="margin-bottom:8px">
-          차량 HU_NBT <code>trips/pending/*.json</code> (복수 선택 가능) 또는 <code>f11-trip-summary.json</code>을 선택하면 <code>tx_id</code> 중복을 자동 제거해 <code>OBD스캔</code> 시트에 일괄 저장됩니다.
-        </div>
-        <input type="file" id="tripJsonFile" accept=".json,application/json" multiple style="width:100%;margin-bottom:8px">
         <div id="tripImportPreview" class="preview-box hidden"></div>
-        <button id="btnSaveTripJson" class="btn emerald full hidden">주행요약 시트 일괄 저장</button>
+        <button id="btnSaveTripJson" class="btn emerald full hidden">저장</button>
       </div>
 
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">Vgate iCar Pro 2S 원탭 스캔 (정차·보조)</h2>
+      <div class="obd-action-card">
+        <div class="obd-action-head">
+          <div class="obd-action-title">OBD 스캔</div>
           <span id="obdConnBadge" class="badge">미연결</span>
         </div>
-        <div class="check-row">
-          <input type="checkbox" id="chkObdStatic" checked>
-          <label for="chkObdStatic" style="font-size:12px">BMW 정적 UDS 포함 (KOMBI 주행거리 / EGS 미션온도 / VTG 토크)</label>
+        <button id="btnObdScan" class="btn emerald full big">BLE 스캔</button>
+        <button id="btnObdDisconnect" class="btn full hidden">연결 해제</button>
+        <div class="progress hidden" id="obdProgressWrap" style="margin-top:10px">
+          <div id="obdProgressBar" class="progress-fill info" style="width:0%"></div>
         </div>
-        <div class="check-row">
-          <input type="checkbox" id="chkObdDdeDyn">
-          <label for="chkObdDdeDyn" style="font-size:12px;color:#fde68a"><strong>DDE 동적 번들(F303) 포함 (옵트인)</strong> — 엔진오일·DPF 수트/애쉬/재생. <em>MOST2-LIVE 동시 동작 시 충돌 주의</em></label>
-        </div>
-        <div class="btn-row">
-          <button id="btnObdScan" class="btn primary">BLE 연결 · 원탭 스캔</button>
-          <button id="btnObdSim" class="btn">시뮬레이션 스캔</button>
-        </div>
-        <div class="btn-row" style="margin-top:8px">
-          <a href="./probe.html" class="btn sm" style="flex:1">1분 실차 프로브 열기 →</a>
-          <button id="btnObdDisconnect" class="btn sm hidden">연결 해제</button>
-        </div>
-        <div class="progress" style="margin-top:10px">
-          <div id="obdProgressBar" class="progress-fill sky" style="width:0%"></div>
-        </div>
-        <div id="obdProgressMsg" class="field-hint" style="margin-top:4px">대기 중.</div>
+      </div>
+
+      <div class="obd-action-card">
+        <div class="obd-action-title">프로브</div>
+        <a href="./probe.html" class="btn full">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5"/></svg>
+          <span>프로브 열기</span>
+        </a>
       </div>
 
       <div id="obdResultCard" class="card hidden">
         <div class="card-header">
           <h2 class="card-title">스캔 결과</h2>
-          <span class="card-sub" id="obdResultTime">-</span>
+          <span class="card-sub num" id="obdResultTime">-</span>
         </div>
         <div id="obdMetricsGrid" class="metric-grid" style="margin-bottom:10px"></div>
         <div id="obdDtcBox" style="margin-bottom:10px"></div>
         <div class="btn-row">
-          <button id="btnSaveObd" class="btn emerald">OBD스캔 시트 저장</button>
+          <button id="btnSaveObd" class="btn emerald">시트 저장</button>
           <button id="btnApplyObdOdo" class="btn">주행거리 반영</button>
         </div>
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">통신 로그</h2>
-          <button id="btnClearObdLog" class="btn sm">지우기</button>
-        </div>
-        <div id="obdLogBox" class="log-box">아직 스캔 로그가 없습니다.</div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">저장된 스캔 이력</h2>
-          <span class="card-sub" id="obdHistoryCount">0건</span>
+          <h2 class="card-title">최신 스캔 이력</h2>
+          <span class="card-sub num" id="obdHistoryCount">0건</span>
         </div>
         <div id="obdHistoryList" class="list"></div>
       </div>
     </section>
   </main>
 
-  <button id="fabAdd" class="fab" aria-label="기록 추가">+ 기록</button>
+  <button id="fabAdd" class="fab" aria-label="기록 추가">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    <span>기록</span>
+  </button>
 
   <nav class="bottom-nav" role="tablist">
     <button class="nav-btn active" data-tab="fuel">
-      <span class="ico">⛽</span>
+      <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true">
+        <path d="M4 20V4h9v16M4 11h9M2 20h13M13 8h3l2 3v5a2 2 0 0 1-4 0v-4"/>
+      </svg>
       <span>주유·연비</span>
     </button>
     <button class="nav-btn" data-tab="home">
-      <span class="ico">✓</span>
+      <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true">
+        <rect x="4" y="4" width="16" height="16"/>
+        <path d="M8 12l3 3 5-6"/>
+      </svg>
       <span>홈·할 일</span>
       <span id="navUrgentBadge" class="nav-badge hidden">0</span>
     </button>
     <button class="nav-btn" data-tab="cycles">
-      <span class="ico">🔧</span>
-      <span>교환·리콜</span>
+      <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true">
+        <path d="M14.5 6.5a4 4 0 0 0-5.2 5.2L4 17l3 3 5.3-5.3a4 4 0 0 0 5.2-5.2l-2.4 2.4-2.8-.6-.6-2.8 2.8-2z"/>
+      </svg>
+      <span>정비</span>
     </button>
     <button class="nav-btn" data-tab="obd">
-      <span class="ico">⚡</span>
-      <span>OBD 스캔</span>
+      <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true">
+        <path d="M3 12h4l2-6 4 12 2-6h6"/>
+      </svg>
+      <span>OBD</span>
     </button>
   </nav>
 
@@ -288,7 +311,9 @@
     <div class="modal-sheet">
       <div class="modal-head">
         <h3 id="modalTitle" class="modal-title">모달</h3>
-        <button id="modalClose" class="icon-btn" style="width:36px;height:36px" aria-label="닫기">✕</button>
+        <button id="modalClose" class="icon-btn" style="width:36px;height:36px" aria-label="닫기">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
       </div>
       <div id="modalBody"></div>
     </div>

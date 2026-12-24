@@ -195,7 +195,7 @@
         await client.sendCommand(`ATST${$('selAtst').value}`, 1200).catch(() => {});
         const selTest = await selectBmwEcu(client, F11_ECU.KOMBI, { withFlowControl: true, useCra: true });
         report.phase1_gate = { ati: init.version, voltage: init.voltage, atcea_fc_ok: selTest.ok };
-        $('vAtcea').textContent = selTest.ok ? 'OK ✅' : 'FAIL ❌';
+        $('vAtcea').textContent = selTest.ok ? 'OK' : 'FAIL';
         $('vVolt').textContent = init.voltage ? `${init.voltage} V` : '-';
         await restoreObdBroadcast(client);
 

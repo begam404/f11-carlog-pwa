@@ -146,6 +146,8 @@ export const STORAGE_KEYS = {
   API_TOKEN: 'apiToken',
   TANK_CAPACITY_L: 'tankCapacityL',
   CURRENT_ODO_KM: 'currentOdometerKm',
+  ODO_UPDATED_AT: 'odoUpdatedAt',
+  CYCLE_OVERRIDES: 'cycleOverrides',
   VEHICLE_LABEL: 'vehicleLabel',
   VEHICLE_PLATE: 'vehiclePlate',
   VEHICLE_VIN: 'vehicleVin',

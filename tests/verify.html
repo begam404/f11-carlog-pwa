@@ -132,6 +132,17 @@
       eq(cs.all[0].nextDueKm, 108000);
     });
 
+    test('미루기(snooze +30일, +5,000km) 시 다음 만기 연장 및 초과 해제', () => {
+      const base = { part_code: 'ENG_OIL', name: '엔진오일', rule_type: 'RELATIVE', interval_km: 10000, interval_months: 12, last_date: '2026-01-01', last_km: 150000 };
+      const a = computeCycleStatuses([base], [], 161000, new Date(2026, 11, 24, 12, 0, 0));
+      eq(a.all[0].nextDueKm, 160000);
+      eq(a.all[0].overdue, true);
+      const b = computeCycleStatuses([{ ...base, snooze_days: 30, snooze_km: 5000 }], [], 161000, new Date(2026, 11, 24, 12, 0, 0));
+      eq(b.all[0].nextDueKm, 165000);
+      eq(b.all[0].overdue, false);
+      eq(b.all[0].nextDueDate, '2027-01-31');
+    });
+
     test('한글 헤더 CSV 파싱', () => {
       const rows = parseCsvRecords('날짜,카테고리,항목,금액,주행거리,주유량,만땅\n2026-12-01,주유,"GS칼텍스, 경유",80000,98000,50,true');
       eq(rows.length, 1);

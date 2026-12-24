@@ -53,11 +53,13 @@ const state = {
     vin: '',
     tankCapacityL: VEHICLE_DEFAULTS.tankCapacityL,
     currentOdometerKm: VEHICLE_DEFAULTS.initialOdometerKm,
+    odoUpdatedAt: '',
     lastSyncAt: '',
     demoMode: true
   },
   records: [],
   cycles: [],
+  cycleOverrides: {},
   recalls: [],
   obdScans: [],
   activeTab: 'fuel',
@@ -117,6 +119,63 @@ function showGlobalBanner(msg, type = 'warn') {
   if (btn) btn.addEventListener('click', () => el.classList.add('hidden'));
 }
 
+function getEffectiveCycles_() {
+  const ov = state.cycleOverrides || {};
+  return (state.cycles || [])
+    .filter((c) => !ov[c.part_code]?.hidden)
+    .map((c) => {
+      const o = ov[c.part_code] || {};
+      return {
+        ...c,
+        snooze_days: toNumberOrNull(o.snoozeDays) || 0,
+        snooze_km: toNumberOrNull(o.snoozeKm) || 0
+      };
+    });
+}
+
+function getLatestObdOdometer_() {
+  const rows = (state.obdScans || [])
+    .filter((s) => toNumberOrNull(s.odometer_km) > 0)
+    .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+  const top = rows[0];
+  if (!top) return null;
+  const ts = String(top.timestamp || '');
+  return { km: Math.round(toNumberOrNull(top.odometer_km)), date: ts.slice(0, 10), timestamp: ts };
+}
+
+async function applyLatestObdOdometer_(opts = {}) {
+  const latest = getLatestObdOdometer_();
+  if (!latest) return { applied: false };
+  const cur = toNumberOrNull(state.settings.currentOdometerKm) || 0;
+  if (latest.km > cur) {
+    state.settings.currentOdometerKm = latest.km;
+    state.settings.odoUpdatedAt = latest.date || todayLocalStr();
+    await setSetting(STORAGE_KEYS.CURRENT_ODO_KM, latest.km);
+    await setSetting(STORAGE_KEYS.ODO_UPDATED_AT, state.settings.odoUpdatedAt);
+    if (opts.toast) showToast(`OBD 최신 주행거리 ${formatNumber(latest.km)} km 자동 반영`);
+    return { applied: true, km: latest.km, date: state.settings.odoUpdatedAt };
+  }
+  return { applied: false, km: latest.km };
+}
+
+function getOdoLatestDate_() {
+  const candidates = [];
+  const cur = toNumberOrNull(state.settings.currentOdometerKm) || 0;
+  if (state.settings.odoUpdatedAt) candidates.push({ km: cur, date: state.settings.odoUpdatedAt });
+  for (const r of state.records || []) {
+    if (!isActiveRecord(r)) continue;
+    const km = toNumberOrNull(r.odometer_km);
+    if (km && km > 0) candidates.push({ km, date: String(r.date || r.updated_at || '').slice(0, 10) });
+  }
+  for (const s of state.obdScans || []) {
+    const km = toNumberOrNull(s.odometer_km);
+    if (km && km > 0) candidates.push({ km, date: String(s.timestamp || '').slice(0, 10) });
+  }
+  candidates.sort((a, b) => (b.km - a.km) || String(b.date).localeCompare(String(a.date)));
+  const top = candidates[0];
+  return top && top.date ? top.date : '';
+}
+
 function recomputeDerived() {
   const detected = detectMaxOdometer(state.records, state.obdScans, state.settings.currentOdometerKm);
   if (detected > state.settings.currentOdometerKm) {
@@ -124,7 +183,7 @@ function recomputeDerived() {
   }
   state.fuelMetrics = computeFuelMetrics(state.records, state.settings.tankCapacityL);
   state.cycleStatuses = computeCycleStatuses(
-    state.cycles,
+    getEffectiveCycles_(),
     state.records,
     state.settings.currentOdometerKm
   );
@@ -135,7 +194,7 @@ function updateSyncPill() {
   const pill = $('syncPill');
   const txt = $('syncText');
   let cls = 'demo';
-  let label = '로컬 데모';
+  let label = '로컬';
 
   if (isGasConfigured(state.settings)) {
     if (state.syncStatus === 'syncing') {
@@ -164,7 +223,6 @@ function updateSyncPill() {
 }
 
 function renderHeader() {
-  $('headerSub').textContent = `${state.settings.plate || VEHICLE_DEFAULTS.plate} · ${formatNumber(state.settings.currentOdometerKm)} km · ${state.settings.tankCapacityL}L`;
   updateSyncPill();
   const urgentCount = state.cycleStatuses?.urgent?.length || 0;
   const badge = $('navUrgentBadge');
@@ -183,14 +241,17 @@ function renderTabFuel() {
   $('kpiConfirmedEff').textContent = fm.summary.avgConfirmedKmL !== null
     ? `${fm.summary.avgConfirmedKmL.toFixed(2)} km/L`
     : '-';
-  $('kpiConfirmedMeta').textContent = `만땅 스팬 ${fm.summary.confirmedCount}건`;
+  $('kpiConfirmedMeta').textContent = fm.summary.avgConfirmedKmL !== null
+    ? `주유 ${fm.summary.confirmedCount}회 기준`
+    : '주유 기록 2건 이상 필요';
 
   $('kpiLatestEff').textContent = fm.summary.latestKmL !== null
     ? `${fm.summary.latestKmL.toFixed(2)} km/L`
     : '-';
-  $('kpiLatestEffMeta').textContent = fm.summary.latestKmL !== null
-    ? `${fm.summary.latestIsEstimated ? '부분보정 추정' : '만땅 확정'} · ${fm.tankCapacityL}L`
-    : `탱크 ${fm.tankCapacityL}L 보정식`;
+  const lastEffPoint = [...fm.points].reverse().find((p) => p.kmPerL !== null);
+  $('kpiLatestEffMeta').textContent = lastEffPoint
+    ? `${String(lastEffPoint.date || '').slice(5).replace('-', '.')} 주유${lastEffPoint.isEstimated ? ' · 주유량 보정' : ''}`
+    : '최근 주유 기록 대기';
 
   $('kpiLatestPrice').textContent = fm.summary.latestPrice !== null
     ? `${formatNumber(fm.summary.latestPrice)}원`
@@ -199,11 +260,16 @@ function renderTabFuel() {
     ? `평균 ${formatNumber(fm.summary.avgPrice)}원/L`
     : '평균 -';
 
-  $('kpiTotalSpend').textContent = formatKRW(sp.totalAmount);
-  $('kpiTotalCount').textContent = `총 ${sp.recordCount}건${sp.zeroCostCount ? ` (0원 ${sp.zeroCostCount}건)` : ''}`;
+  $('kpiTotalOdo').textContent = `${formatNumber(state.settings.currentOdometerKm)} km`;
+  const odoDate = getOdoLatestDate_();
+  $('kpiTotalOdoMeta').textContent = odoDate ? `최근 입력 ${odoDate}` : `주유 ${fm.summary.count}건`;
+
+  $('spendTotalSub').textContent = `총 ${formatKRW(sp.totalAmount)} · ${sp.recordCount}건`;
+  const effCount = fm.points.filter((p) => p.kmPerL !== null).length;
+  $('fuelFormulaSub').textContent = effCount ? `최근 ${Math.min(6, effCount)}회 주유` : '-';
 
   $('priceRangeSub').textContent = fm.summary.minPrice !== null
-    ? `${formatNumber(fm.summary.minPrice)} ~ ${formatNumber(fm.summary.maxPrice)}원`
+    ? `${formatNumber(fm.summary.minPrice)} ~ ${formatNumber(fm.summary.maxPrice)}원/L`
     : '-';
   $('zeroCostNote').textContent = sp.zeroCostCount ? `무상/리콜 0원 ${sp.zeroCostCount}건 포함` : '';
 
@@ -255,7 +321,7 @@ function renderTabFuel() {
       } else if (fp?.chainBreak) {
         badges.push(`<span class="badge rose">단절</span>`);
       }
-      if (r.is_full) badges.push('<span class="badge">만땅</span>');
+      if (r.is_full) badges.push('<span class="badge">가득</span>');
       else if (r.after_pct !== null && r.after_pct !== undefined && r.after_pct !== '') {
         badges.push(`<span class="badge">후 ${r.after_pct}%</span>`);
       }
@@ -287,18 +353,41 @@ function renderTabFuel() {
   });
 }
 
-function gaugeColorClass(pct, overdue = false) {
-  if (overdue || pct >= 95) return 'rose';
-  if (pct >= 80) return 'amber';
+function isCriticalCycle(item) {
+  return item.rule_type === RULE_TYPES.FIXED_ANNUAL || item.rule_type === RULE_TYPES.WINDOW_BIENNIAL;
+}
+
+function gaugeColorClass(pct, overdue = false, critical = false) {
+  if (critical) {
+    if (overdue || pct >= 95) return 'rose';
+    if (pct >= 80) return 'amber';
+    return '';
+  }
+  if (overdue || pct >= 95) return 'amber';
+  if (pct >= 80) return 'sky';
   return '';
 }
 
 function buildCycleCardHtml(item, { showCheck = true, compact = false } = {}) {
+  const critical = isCriticalCycle(item);
   const badges = [];
-  if (item.overdue) badges.push('<span class="badge rose">기한 초과</span>');
-  else if (item.windowState === 'open') badges.push('<span class="badge amber">수검 기간중</span>');
-  else if (item.bucket === 'urgent') badges.push('<span class="badge rose">3개월 이내</span>');
-  else if (item.bucket === 'upcoming') badges.push('<span class="badge amber">4~6개월</span>');
+  if (item.overdue) {
+    if (critical) badges.push('<span class="badge rose">기한 초과</span>');
+    else badges.push('<span class="badge amber">확인 권장</span>');
+  } else if (item.windowState === 'open') {
+    badges.push('<span class="badge amber">수검 기간중</span>');
+  } else if (item.bucket === 'urgent') {
+    if (critical) badges.push('<span class="badge amber">3개월 이내</span>');
+    else badges.push('<span class="badge slate">곧 확인</span>');
+  } else if (item.bucket === 'upcoming') {
+    badges.push('<span class="badge slate">여유</span>');
+  }
+  if (item.snooze_days || item.snooze_km) {
+    const parts = [];
+    if (item.snooze_days) parts.push(`+${Math.round(item.snooze_days / 30)}개월`);
+    if (item.snooze_km) parts.push(`+${formatNumber(item.snooze_km)}km`);
+    badges.push(`<span class="badge violet">미룸 ${parts.join(' ')}</span>`);
+  }
   if (item.rule_type !== RULE_TYPES.RELATIVE && item.rule_type !== RULE_TYPES.NONE) {
     badges.push(`<span class="badge sky">${RULE_LABELS[item.rule_type]}</span>`);
   }
@@ -313,8 +402,8 @@ function buildCycleCardHtml(item, { showCheck = true, compact = false } = {}) {
         : `${formatNumber(Math.abs(item.kmRemaining))} km 초과`;
       bars += `
         <div class="gauge-row">
-          <div class="gauge-label"><span>거리 ${formatNumber(item.kmElapsed)} / ${formatNumber(item.interval_km)} km</span><span>${remTxt} (${item.kmPct}%)</span></div>
-          <div class="progress"><div class="progress-fill ${gaugeColorClass(item.kmPct, item.kmRemaining < 0)}" style="width:${w}%"></div></div>
+          <div class="gauge-label"><span>거리 ${formatNumber(item.kmElapsed)} / ${formatNumber(item.interval_km + (item.snooze_km || 0))} km</span><span>${remTxt} (${item.kmPct}%)</span></div>
+          <div class="progress"><div class="progress-fill ${gaugeColorClass(item.kmPct, item.kmRemaining < 0, false)}" style="width:${w}%"></div></div>
         </div>
       `;
     }
@@ -326,7 +415,7 @@ function buildCycleCardHtml(item, { showCheck = true, compact = false } = {}) {
       bars += `
         <div class="gauge-row">
           <div class="gauge-label"><span>기간 목표 ${item.nextDueDate || '-'}</span><span>${remTxt} (${item.timePct}%)</span></div>
-          <div class="progress"><div class="progress-fill ${gaugeColorClass(item.timePct, item.daysRemaining < 0)}" style="width:${w}%"></div></div>
+          <div class="progress"><div class="progress-fill ${gaugeColorClass(item.timePct, item.daysRemaining < 0, false)}" style="width:${w}%"></div></div>
         </div>
       `;
     }
@@ -336,7 +425,7 @@ function buildCycleCardHtml(item, { showCheck = true, compact = false } = {}) {
     bars += `
       <div class="gauge-row">
         <div class="gauge-label"><span>다음 기한 ${item.nextDueDate} (매년 ${item.fixed_mmdd})</span><span>${remTxt}</span></div>
-        <div class="progress"><div class="progress-fill ${gaugeColorClass(item.timePct, item.overdue)}" style="width:${w}%"></div></div>
+        <div class="progress"><div class="progress-fill ${gaugeColorClass(item.timePct, item.overdue, true)}" style="width:${w}%"></div></div>
       </div>
     `;
   } else if (item.rule_type === RULE_TYPES.WINDOW_BIENNIAL) {
@@ -347,7 +436,7 @@ function buildCycleCardHtml(item, { showCheck = true, compact = false } = {}) {
     bars += `
       <div class="gauge-row">
         <div class="gauge-label"><span>2년 유효기간 창</span><span>${statusTxt}</span></div>
-        <div class="progress"><div class="progress-fill ${item.windowState === 'open' ? 'amber' : gaugeColorClass(item.timePct, item.overdue)}" style="width:${w}%"></div></div>
+        <div class="progress"><div class="progress-fill ${item.windowState === 'open' ? 'amber' : gaugeColorClass(item.timePct, item.overdue, true)}" style="width:${w}%"></div></div>
       </div>
     `;
   }
@@ -357,8 +446,11 @@ function buildCycleCardHtml(item, { showCheck = true, compact = false } = {}) {
     item.last_km ? `${formatNumber(item.last_km)}km` : ''
   ].filter(Boolean).join(' · ');
 
+  const cardTone = (item.overdue && critical) ? 'critical' : (item.bucket === 'urgent' ? 'attn' : (item.bucket === 'upcoming' ? 'upcoming' : ''));
+  const canSnooze = item.rule_type === RULE_TYPES.RELATIVE || item.rule_type === RULE_TYPES.FIXED_ANNUAL;
+
   return `
-    <div class="gauge-card ${item.bucket === 'urgent' ? 'urgent' : (item.bucket === 'upcoming' ? 'upcoming' : '')}">
+    <div class="gauge-card ${cardTone}">
       <div class="gauge-head">
         <div>
           <div class="gauge-name">${esc(item.name)}</div>
@@ -368,11 +460,71 @@ function buildCycleCardHtml(item, { showCheck = true, compact = false } = {}) {
       </div>
       ${bars}
       <div class="gauge-actions">
+        ${canSnooze ? `<button class="btn sm" data-snooze-cycle="${esc(item.part_code)}">미루기</button>` : ''}
         <button class="btn sm" data-edit-cycle="${esc(item.part_code)}">수정</button>
-        ${showCheck ? `<button class="btn sm emerald" data-check-cycle="${esc(item.part_code)}">✓ 완료 체크</button>` : ''}
+        ${showCheck ? `<button class="btn sm emerald" data-check-cycle="${esc(item.part_code)}">완료</button>` : ''}
+        <button class="btn sm danger" data-delete-cycle="${esc(item.part_code)}">삭제</button>
       </div>
     </div>
   `;
+}
+
+async function saveCycleOverride(partCode, patch) {
+  const next = { ...(state.cycleOverrides[partCode] || {}), ...patch };
+  if (!next.snoozeDays) delete next.snoozeDays;
+  if (!next.snoozeKm) delete next.snoozeKm;
+  if (!next.hidden) delete next.hidden;
+  if (Object.keys(next).length === 0) delete state.cycleOverrides[partCode];
+  else state.cycleOverrides[partCode] = next;
+  await setSetting(STORAGE_KEYS.CYCLE_OVERRIDES, state.cycleOverrides);
+}
+
+function openSnoozeModal(item) {
+  const hasSnooze = Boolean(item.snooze_days || item.snooze_km);
+  openModal(`미루기 · ${item.name}`, `
+    <div class="field-hint" style="margin-bottom:12px">다음 확인 시기만 늦춥니다. 정비 이력과 교환주기 원본은 그대로 유지됩니다.</div>
+    <div class="snooze-grid">
+      <button type="button" class="btn" data-snooze-days="30">+1개월</button>
+      <button type="button" class="btn" data-snooze-days="90">+3개월</button>
+      <button type="button" class="btn" data-snooze-km="5000">+5,000km</button>
+    </div>
+    ${hasSnooze ? '<button type="button" id="btnClearSnooze" class="btn danger full">미루기 취소</button>' : ''}
+  `);
+  $('modalBody').querySelectorAll('[data-snooze-days]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const add = Number(btn.dataset.snoozeDays) || 0;
+      const cur = state.cycleOverrides[item.part_code] || {};
+      await saveCycleOverride(item.part_code, { snoozeDays: (Number(cur.snoozeDays) || 0) + add });
+      closeModal();
+      renderAll();
+      showToast(`${item.name} · ${add / 30}개월 미룸`);
+    });
+  });
+  $('modalBody').querySelectorAll('[data-snooze-km]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const add = Number(btn.dataset.snoozeKm) || 0;
+      const cur = state.cycleOverrides[item.part_code] || {};
+      await saveCycleOverride(item.part_code, { snoozeKm: (Number(cur.snoozeKm) || 0) + add });
+      closeModal();
+      renderAll();
+      showToast(`${item.name} · ${formatNumber(add)} km 미룸`);
+    });
+  });
+  if ($('btnClearSnooze')) {
+    $('btnClearSnooze').addEventListener('click', async () => {
+      await saveCycleOverride(item.part_code, { snoozeDays: 0, snoozeKm: 0 });
+      closeModal();
+      renderAll();
+      showToast(`${item.name} · 미루기 취소`);
+    });
+  }
+}
+
+async function hideCycleItem(item) {
+  if (!confirm(`'${item.name}' 항목을 할 일·교환주기 목록에서 숨길까요?`)) return;
+  await saveCycleOverride(item.part_code, { hidden: true });
+  renderAll();
+  showToast(`${item.name} · 목록에서 숨김`);
 }
 
 function bindCycleCardActions(root) {
@@ -388,11 +540,25 @@ function bindCycleCardActions(root) {
       if (item) openCycleModal(item);
     });
   });
+  root.querySelectorAll('[data-snooze-cycle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const item = state.cycleStatuses.all.find((c) => c.part_code === btn.dataset.snoozeCycle);
+      if (item) openSnoozeModal(item);
+    });
+  });
+  root.querySelectorAll('[data-delete-cycle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const item = state.cycleStatuses.all.find((c) => c.part_code === btn.dataset.deleteCycle);
+      if (item) hideCycleItem(item);
+    });
+  });
 }
 
 function renderTabHome() {
   const cs = state.cycleStatuses;
   $('homeOdoVal').textContent = `${formatNumber(state.settings.currentOdometerKm)} km`;
+  const odoDate = getOdoLatestDate_();
+  $('homeOdoDate').textContent = `최근 입력: ${odoDate || '-'}`;
   $('kpiUrgentCount').textContent = String(cs.urgent.length);
   $('kpiUpcomingCount').textContent = String(cs.upcoming.length);
   const openRecalls = state.recalls.filter((r) => r.status === '미완료' || r.status === '예약').length;
@@ -401,7 +567,7 @@ function renderTabHome() {
 
   $('urgentList').innerHTML = cs.urgent.length
     ? cs.urgent.map((i) => buildCycleCardHtml(i, { compact: true })).join('')
-    : '<div class="empty-state">3개월 이내 급한 항목이 없습니다. 👍</div>';
+    : '<div class="empty-state">3개월 이내 항목이 없습니다.</div>';
 
   $('upcomingList').innerHTML = cs.upcoming.length
     ? cs.upcoming.map((i) => buildCycleCardHtml(i, { compact: true })).join('')
@@ -417,7 +583,186 @@ function renderTabHome() {
   bindCycleCardActions($('tab-home'));
 }
 
+const ICON_CHECK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M4 12l5 5L20 6"/></svg>';
+
+function scanFlags_(scan) {
+  const flags = [];
+  const dtcStored = String(scan.dtc_stored || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const dtcPending = String(scan.dtc_pending || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (dtcStored.length || dtcPending.length) {
+    flags.push({ level: 'danger', text: `DTC ${[...dtcStored, ...dtcPending].join(', ')}` });
+  }
+  const battVals = [toNumberOrNull(scan.battery_v), toNumberOrNull(scan.min_batt_v)].filter((v) => v !== null);
+  const lowestBatt = battVals.length ? Math.min(...battVals) : null;
+  if (lowestBatt !== null && lowestBatt < 12.0) {
+    flags.push({ level: lowestBatt < 11.8 ? 'danger' : 'warn', text: `배터리 저전압 ${lowestBatt} V` });
+  }
+  const cltVals = [toNumberOrNull(scan.coolant_c), toNumberOrNull(scan.max_clt_c)].filter((v) => v !== null);
+  const maxClt = cltVals.length ? Math.max(...cltVals) : null;
+  if (maxClt !== null && maxClt > 104) flags.push({ level: 'warn', text: `냉각수 고온 ${maxClt} °C` });
+  const oilVals = [toNumberOrNull(scan.engine_oil_c), toNumberOrNull(scan.max_eoil_c)].filter((v) => v !== null);
+  const maxOil = oilVals.length ? Math.max(...oilVals) : null;
+  if (maxOil !== null && maxOil > 130) flags.push({ level: 'warn', text: `엔진오일 고온 ${maxOil} °C` });
+  const atfVals = [toNumberOrNull(scan.egs_oil_c), toNumberOrNull(scan.max_atf_c)].filter((v) => v !== null);
+  const maxAtf = atfVals.length ? Math.max(...atfVals) : null;
+  if (maxAtf !== null && maxAtf > 110) flags.push({ level: 'warn', text: `미션오일 고온 ${maxAtf} °C` });
+  const regenInt = scan.dpf_regen_interrupted === true || String(scan.dpf_regen_interrupted).toUpperCase() === 'TRUE' || String(scan.dpf_regen_interrupted) === '1';
+  if (regenInt) flags.push({ level: 'warn', text: 'DPF 재생 중단' });
+  const soot = toNumberOrNull(scan.dpf_soot_g);
+  if (soot !== null && soot >= 30) flags.push({ level: 'warn', text: `DPF 수트 ${soot} g` });
+  return flags;
+}
+
+function renderNotableLogs() {
+  const items = [];
+  for (const s of state.obdScans || []) {
+    const flags = scanFlags_(s);
+    if (!flags.length) continue;
+    const top = flags.find((f) => f.level === 'danger') || flags[0];
+    items.push({
+      ts: String(s.timestamp || ''),
+      level: top.level,
+      title: flags.map((f) => f.text).join(' · '),
+      label: top.level === 'danger' ? '주의' : '확인',
+      meta: `OBD 스캔 · ${String(s.timestamp || '').replace('T', ' ').slice(0, 16)}${s.odometer_km ? ` · ${formatNumber(s.odometer_km)} km` : ''}`
+    });
+  }
+  for (const rc of state.recalls || []) {
+    if (rc.status === '완료' || rc.status === '해당없음') continue;
+    items.push({
+      ts: `${rc.issued_date || '9999-12-31'}T00:00`,
+      level: 'warn',
+      title: `미완료 리콜 · ${rc.title}`,
+      label: '리콜',
+      meta: [rc.recall_id, rc.status, rc.campaign_no && rc.campaign_no !== '미입력' ? rc.campaign_no : ''].filter(Boolean).join(' · ')
+    });
+  }
+  items.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+  const shown = items.slice(0, 5);
+  $('notableCount').textContent = shown.length ? `${shown.length}건` : '';
+  if (!shown.length) {
+    $('notableLogs').innerHTML = `<div class="calm-note">${ICON_CHECK}<span>이상 징후 없음</span></div>`;
+    return;
+  }
+  $('notableLogs').innerHTML = shown.map((it) => `
+    <div class="record-item notable-item ${it.level}">
+      <div class="record-top">
+        <div class="record-title wrap">${esc(it.title)}</div>
+        <span class="badge ${it.level === 'danger' ? 'rose' : 'amber'}'>${esc(it.label)}</span>
+      </div>
+      <div class="record-meta">${esc(it.meta)}</div>
+    </div>
+  `).join('');
+}
+
+function renderObdAnalysisSummary() {
+  const scans = [...(state.obdScans || [])].sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+  if (!scans.length) {
+    $('obdAnalysisMeta').textContent = '0건';
+    $('obdAnalysisSummary').innerHTML = '<div class="empty-state">OBD 로그가 쌓이면 자동 분석됩니다.</div>';
+    return;
+  }
+  const batt = [];
+  const clt = [];
+  const oil = [];
+  const atf = [];
+  const battSeq = [];
+  let dtcCodes = 0;
+  for (const s of scans) {
+    const bv = toNumberOrNull(s.battery_v);
+    const mbv = toNumberOrNull(s.min_batt_v);
+    if (bv !== null) batt.push(bv);
+    if (mbv !== null) batt.push(mbv);
+    if (bv !== null || mbv !== null) battSeq.push(bv ?? mbv);
+    const cv = [toNumberOrNull(s.coolant_c), toNumberOrNull(s.max_clt_c)].filter((v) => v !== null);
+    if (cv.length) clt.push(Math.max(...cv));
+    const ov = [toNumberOrNull(s.engine_oil_c), toNumberOrNull(s.max_eoil_c)].filter((v) => v !== null);
+    if (ov.length) oil.push(Math.max(...ov));
+    const av = [toNumberOrNull(s.egs_oil_c), toNumberOrNull(s.max_atf_c)].filter((v) => v !== null);
+    if (av.length) atf.push(Math.max(...av));
+    dtcCodes += String(s.dtc_stored || '').split(',').filter((x) => x.trim()).length;
+    dtcCodes += String(s.dtc_pending || '').split(',').filter((x) => x.trim()).length;
+  }
+  const avg = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+  const max = (arr) => (arr.length ? Math.max(...arr) : null);
+  const battAvg = avg(batt);
+  const cltMax = max(clt);
+  const oilMax = max(oil);
+  const atfMax = max(atf);
+  const cells = [
+    ['평균 배터리', battAvg !== null ? `${battAvg.toFixed(1)} V` : '-', battAvg !== null && battAvg < 12.0 ? 'amber' : 'emerald'],
+    ['최고 냉각수', cltMax !== null ? `${cltMax} °C` : '-', cltMax !== null && cltMax > 104 ? 'amber' : ''],
+    ['최고 엔진오일', oilMax !== null ? `${oilMax} °C` : '-', oilMax !== null && oilMax > 130 ? 'amber' : ''],
+    ['최고 미션오일', atfMax !== null ? `${atfMax} °C` : '-', atfMax !== null && atfMax > 110 ? 'amber' : ''],
+    ['DTC', dtcCodes ? `${dtcCodes}건` : '0건', dtcCodes ? 'rose' : 'emerald'],
+    ['분석 스캔', `${scans.length}건`, '']
+  ];
+  let trend = 'OBD 자동 집계';
+  if (battSeq.length >= 2) {
+    const diff = battSeq[0] - battSeq[1];
+    trend = `배터리 전압 ${diff >= 0 ? '상승' : '하락'} (${battSeq[1].toFixed(1)} → ${battSeq[0].toFixed(1)} V)`;
+  }
+  const latest = String(scans[0].timestamp || '');
+  $('obdAnalysisMeta').textContent = `최근 ${latest.slice(5, 10).replace('-', '.')} · ${scans.length}건`;
+  $('obdAnalysisSummary').innerHTML = `
+    <div class="analysis-grid">
+      ${cells.map(([l, v, cls]) => `
+        <div class="analysis-cell">
+          <div class="analysis-label">${esc(l)}</div>
+          <div class="analysis-val ${cls}">${esc(v)}</div>
+        </div>
+      `).join('')}
+    </div>
+    <div class="analysis-trend">${esc(trend)}</div>
+  `;
+}
+
+function renderRecentLogs() {
+  const items = [];
+  for (const r of state.records || []) {
+    if (!isActiveRecord(r)) continue;
+    if (String(r.category || '').trim() === '주유') continue;
+    items.push({
+      ts: `${r.date || ''}T00:00:00`,
+      kind: 'record',
+      title: r.title || r.category || '기록',
+      badge: r.category || '기타',
+      meta: [r.date, r.odometer_km ? `${formatNumber(r.odometer_km)} km` : '', r.vendor, r.amount !== undefined && r.amount !== null ? formatKRW(r.amount) : ''].filter(Boolean).join(' · ')
+    });
+  }
+  for (const s of state.obdScans || []) {
+    const flags = scanFlags_(s);
+    const parts = [];
+    if (s.odometer_km) parts.push(`${formatNumber(s.odometer_km)} km`);
+    if (s.battery_v !== '' && s.battery_v !== null && s.battery_v !== undefined) parts.push(`${s.battery_v} V`);
+    if (s.coolant_c !== '' && s.coolant_c !== null && s.coolant_c !== undefined) parts.push(`${s.coolant_c} °C`);
+    else if (s.max_clt_c !== '' && s.max_clt_c !== null && s.max_clt_c !== undefined) parts.push(`최고 ${s.max_clt_c} °C`);
+    items.push({
+      ts: String(s.timestamp || ''),
+      kind: 'obd',
+      title: flags.length ? `OBD 스캔 · ${flags.map((f) => f.text).join(', ')}` : 'OBD 스캔',
+      badge: s.source === 'nbt_most2_trip' ? '주행요약' : 'OBD',
+      meta: [String(s.timestamp || '').replace('T', ' ').slice(0, 16), ...parts].join(' · ')
+    });
+  }
+  items.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+  const shown = items.slice(0, 10);
+  $('recentLogsCount').textContent = `${shown.length}건`;
+  $('recentLogsList').innerHTML = shown.length ? shown.map((it) => `
+    <div class="record-item">
+      <div class="record-top">
+        <div class="record-title wrap">${esc(it.title)}</div>
+        <span class="badge ${it.kind === 'obd' ? 'sky' : 'blue'}">${esc(it.badge)}</span>
+      </div>
+      <div class="record-meta">${esc(it.meta)}</div>
+    </div>
+  `).join('') : '<div class="empty-state">정비·OBD 기록이 없습니다.</div>';
+}
+
 function renderTabCycles() {
+  renderNotableLogs();
+  renderObdAnalysisSummary();
+  renderRecentLogs();
   const cs = state.cycleStatuses;
   document.querySelectorAll('[data-subtab]').forEach((b) => {
     b.classList.toggle('active', b.dataset.subtab === state.activeSubTab);
@@ -530,25 +875,20 @@ function renderTabObd() {
   const list = [...state.obdScans].sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
   $('obdHistoryList').innerHTML = list.length
     ? list.slice(0, 20).map((s) => {
-      const dtcCount = (s.dtc_stored ? String(s.dtc_stored).split(',').filter(Boolean).length : 0);
+      const flags = scanFlags_(s);
       const isTrip = s.source === 'nbt_most2_trip';
       const meta = [];
-      if (s.odometer_km) meta.push(`${formatNumber(s.odometer_km)}km`);
-      if (s.battery_v !== '' && s.battery_v !== null && s.battery_v !== undefined) meta.push(`${s.battery_v}V`);
+      if (s.odometer_km) meta.push(`${formatNumber(s.odometer_km)} km`);
+      if (s.battery_v !== '' && s.battery_v !== null && s.battery_v !== undefined) meta.push(`${s.battery_v} V`);
       if (s.coolant_c !== '' && s.coolant_c !== null && s.coolant_c !== undefined) meta.push(`냉각 ${s.coolant_c}°C`);
-      else if (s.max_clt_c !== '' && s.max_clt_c !== null && s.max_clt_c !== undefined) meta.push(`최고냉각 ${s.max_clt_c}°C`);
-      if (s.egs_oil_c !== '' && s.egs_oil_c !== null && s.egs_oil_c !== undefined) meta.push(`미션 ${s.egs_oil_c}°C`);
-      else if (s.max_atf_c !== '' && s.max_atf_c !== null && s.max_atf_c !== undefined) meta.push(`최고ATF ${s.max_atf_c}°C`);
-      if (s.fuel_l !== '' && s.fuel_l !== null && s.fuel_l !== undefined) meta.push(`연료 ${s.fuel_l}L`);
-      if (s.ambient_temp_c !== '' && s.ambient_temp_c !== null && s.ambient_temp_c !== undefined) meta.push(`외기 ${s.ambient_temp_c}°C`);
-      if (s.dpf_soot_g !== '' && s.dpf_soot_g !== null && s.dpf_soot_g !== undefined) meta.push(`DPF ${s.dpf_soot_g}g`);
+      else if (s.max_clt_c !== '' && s.max_clt_c !== null && s.max_clt_c !== undefined) meta.push(`최고 ${s.max_clt_c}°C`);
       return `
         <div class="record-item">
           <div class="record-top">
-            <div class="record-title">${esc(String(s.timestamp || '').replace('T', ' ').slice(0, 16))}</div>
+            <div class="record-title num">${esc(String(s.timestamp || '').replace('T', ' ').slice(0, 16))}</div>
             <div style="display:flex;gap:4px">
-              <span class="badge ${isTrip ? 'sky' : ''}">${isTrip ? 'MOST2' : 'BLE'}</span>
-              <span class="badge ${dtcCount ? 'rose' : 'emerald'}">${dtcCount ? `DTC ${dtcCount}` : '정상'}</span>
+              <span class="badge ${isTrip ? 'sky' : 'slate'}">${isTrip ? '주행요약' : 'OBD'}</span>
+              <span class="badge ${flags.length ? (flags[0].level === 'danger' ? 'rose' : 'amber') : 'emerald'}">${flags.length ? '확인' : '정상'}</span>
             </div>
           </div>
           <div class="record-meta">${esc(meta.join(' · ') || s.adapter || '-')}</div>
@@ -654,12 +994,12 @@ function openRecordModal(existing = null) {
           <div class="field" style="justify-content:flex-end">
             <label class="check-row" style="margin:0;height:44px">
               <input type="checkbox" id="fIsFull" ${rec.is_full ? 'checked' : ''}>
-              <span>만땅 (가득)</span>
+              <span>가득 채움</span>
             </label>
           </div>
         </div>
         <div id="fuelPreviewBox" class="preview-box">
-          F11은 OBD <code>01 2F</code> 미지원 → 잔량% 수동 입력 또는 만땅 체크 기준.
+          잔량%를 직접 입력하거나 '가득 채움'을 체크.
         </div>
       </div>
 
@@ -714,7 +1054,7 @@ function openRecordModal(existing = null) {
         is_full: $('fIsFull').checked
       }, state.records, state.settings.tankCapacityL);
       if (prev && prev.kmPerL !== null) {
-        $('fuelPreviewBox').innerHTML = `예상 구간연비: <strong>${prev.kmPerL.toFixed(2)} km/L</strong> (${prev.deltaKm} km / 보정 ${prev.consumedL} L · ${prev.isEstimated ? '부분주유 추정' : '만땅 확정'})`;
+        $('fuelPreviewBox').innerHTML = `예상 연비: <strong>${prev.kmPerL.toFixed(2)} km/L</strong> (${prev.deltaKm} km / 보정 ${prev.consumedL} L · ${prev.isEstimated ? '주유량 보정' : '가득 주유 기준'})`;
       } else if (prev?.chainBreak) {
         $('fuelPreviewBox').innerHTML = `연비 계산 보류: <strong>${esc(prev.breakReason)}</strong>`;
       } else {
@@ -791,7 +1131,9 @@ function openRecordModal(existing = null) {
 
     if (payload.odometer_km && payload.odometer_km > state.settings.currentOdometerKm) {
       state.settings.currentOdometerKm = payload.odometer_km;
+      state.settings.odoUpdatedAt = payload.date || todayLocalStr();
       await setSetting(STORAGE_KEYS.CURRENT_ODO_KM, payload.odometer_km);
+      await setSetting(STORAGE_KEYS.ODO_UPDATED_AT, state.settings.odoUpdatedAt);
     }
 
     await saveSnapshotPart('records', state.records);
@@ -881,7 +1223,9 @@ function openCheckModal(cycleItem) {
 
     if (rec.odometer_km && rec.odometer_km > state.settings.currentOdometerKm) {
       state.settings.currentOdometerKm = rec.odometer_km;
+      state.settings.odoUpdatedAt = date || todayLocalStr();
       await setSetting(STORAGE_KEYS.CURRENT_ODO_KM, rec.odometer_km);
+      await setSetting(STORAGE_KEYS.ODO_UPDATED_AT, state.settings.odoUpdatedAt);
     }
 
     await saveSnapshotPart('records', state.records);
@@ -1131,21 +1475,53 @@ async function completeRecall(rc) {
 }
 
 function openEditOdoModal() {
+  const cur = Math.round(toNumberOrNull(state.settings.currentOdometerKm) || 0);
+  const latestObd = getLatestObdOdometer_();
   openModal('현재 주행거리 수정', `
-    <form id="odoForm">
+    <form id="odoForm" novalidate>
       <div class="field">
         <label>누적 주행거리 (km)</label>
-        <input type="number" id="odoInput" min="1" step="1" value="${esc(state.settings.currentOdometerKm)}" required>
+        <div class="field-hint">기존 주행거리 <strong class="ghost-val">${formatNumber(cur)} km</strong></div>
+        <input type="number" id="odoInput" class="odo-input" min="1" step="1" inputmode="numeric" placeholder="${formatNumber(cur)}" autocomplete="off" required>
+        ${latestObd ? `<div class="field-hint">OBD 최신값 ${formatNumber(latestObd.km)} km (${esc(latestObd.date)})</div>` : ''}
+        <div id="odoWarn" class="warn-line hidden"></div>
       </div>
+      ${latestObd ? `<button type="button" id="btnUseObdOdo" class="btn full" style="margin-bottom:8px">OBD 최신값 불러오기 (${formatNumber(latestObd.km)} km)</button>` : ''}
       <button type="submit" class="btn primary full">적용</button>
     </form>
   `);
+  const input = $('odoInput');
+  const warn = $('odoWarn');
+  const validate = () => {
+    const val = toNumberOrNull(input.value);
+    if (val !== null && val > 0 && val < cur) {
+      warn.textContent = `이전 주행거리(${formatNumber(cur)} km)보다 짧습니다. 다시 확인해 주세요.`;
+      warn.classList.remove('hidden');
+      input.classList.add('input-warn');
+      return false;
+    }
+    warn.classList.add('hidden');
+    warn.textContent = '';
+    input.classList.remove('input-warn');
+    return true;
+  };
+  input.addEventListener('input', validate);
+  if ($('btnUseObdOdo')) {
+    $('btnUseObdOdo').addEventListener('click', () => {
+      input.value = latestObd.km;
+      validate();
+      input.focus();
+    });
+  }
   $('odoForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const val = toNumberOrNull($('odoInput').value);
+    if (!validate()) return;
+    const val = toNumberOrNull(input.value);
     if (!val || val <= 0) return;
     state.settings.currentOdometerKm = Math.round(val);
+    state.settings.odoUpdatedAt = todayLocalStr();
     await setSetting(STORAGE_KEYS.CURRENT_ODO_KM, state.settings.currentOdometerKm);
+    await setSetting(STORAGE_KEYS.ODO_UPDATED_AT, state.settings.odoUpdatedAt);
     closeModal();
     renderAll();
     showToast(`주행거리 ${formatNumber(state.settings.currentOdometerKm)} km 반영`);
@@ -1194,7 +1570,7 @@ function openSettingsModal() {
     <h4 style="margin:0 0 8px">초기 데이터 가져오기 (CSV / JSON)</h4>
     <div class="field">
       <input type="file" id="importFile" accept=".csv,.json,text/csv,application/json">
-      <div class="field-hint">CSV 한글/영문 헤더 자동 인식 (날짜, 카테고리, 항목, 금액, 주행거리, 주유량, 단가, 잔량후%, 만땅 등)</div>
+      <div class="field-hint">CSV 한글/영문 헤더 자동 인식 (날짜, 카테고리, 항목, 금액, 주행거리, 주유량, 단가, 잔량후%, 가득 여부)</div>
     </div>
     <div id="importPreview" class="preview-box hidden"></div>
     <div class="btn-row">
@@ -1217,7 +1593,9 @@ function openSettingsModal() {
     state.settings.plate = $('sPlate').value.trim() || VEHICLE_DEFAULTS.plate;
     state.settings.vin = $('sVin').value.trim().toUpperCase();
     state.settings.tankCapacityL = toNumberOrNull($('sTank').value) || 70;
+    const prevOdo = state.settings.currentOdometerKm;
     state.settings.currentOdometerKm = toNumberOrNull($('sOdo').value) || state.settings.currentOdometerKm;
+    if (state.settings.currentOdometerKm !== prevOdo) state.settings.odoUpdatedAt = todayLocalStr();
 
     await setSetting(STORAGE_KEYS.GAS_URL, state.settings.gasUrl);
     await setSetting(STORAGE_KEYS.API_TOKEN, state.settings.apiToken);
@@ -1225,6 +1603,7 @@ function openSettingsModal() {
     await setSetting(STORAGE_KEYS.VEHICLE_VIN, state.settings.vin);
     await setSetting(STORAGE_KEYS.TANK_CAPACITY_L, state.settings.tankCapacityL);
     await setSetting(STORAGE_KEYS.CURRENT_ODO_KM, state.settings.currentOdometerKm);
+    await setSetting(STORAGE_KEYS.ODO_UPDATED_AT, state.settings.odoUpdatedAt);
     state.syncStatus = isGasConfigured(state.settings) ? 'online' : 'demo';
     renderAll();
     showToast('설정이 저장되었습니다.');
@@ -1246,6 +1625,7 @@ function openSettingsModal() {
       state.cycles = snap.cycles.length ? snap.cycles : state.cycles;
       state.recalls = snap.recalls.length ? snap.recalls : state.recalls;
       state.obdScans = snap.obdScans;
+      await applyLatestObdOdometer_();
       state.pendingCount = (await listOutbox()).length;
       state.syncStatus = state.pendingCount ? 'pending' : 'online';
       await setSetting(STORAGE_KEYS.GAS_URL, state.settings.gasUrl);
@@ -1363,8 +1743,11 @@ function appendObdLog(line) {
   const ts = new Date().toTimeString().slice(0, 8);
   state.obdLogs.push(`[${ts}] ${line}`);
   if (state.obdLogs.length > 300) state.obdLogs.shift();
-  $('obdLogBox').textContent = state.obdLogs.join('\n');
-  $('obdLogBox').scrollTop = $('obdLogBox').scrollHeight;
+  const box = $('obdLogBox');
+  if (box) {
+    box.textContent = state.obdLogs.join('\n');
+    box.scrollTop = box.scrollHeight;
+  }
 }
 
 function ensureElmClient() {
@@ -1385,8 +1768,12 @@ async function handleObdRealScan() {
     return;
   }
   const client = ensureElmClient();
-  $('btnObdScan').disabled = true;
-  $('btnObdSim').disabled = true;
+  const scanBtn = $('btnObdScan');
+  const simBtn = $('btnObdSim');
+  const pw = $('obdProgressWrap');
+  if (scanBtn) scanBtn.disabled = true;
+  if (simBtn) simBtn.disabled = true;
+  if (pw) pw.classList.remove('hidden');
   try {
     if (!client.connected) {
       $('obdConnBadge').textContent = '연결 중';
@@ -1395,17 +1782,15 @@ async function handleObdRealScan() {
       $('obdConnBadge').textContent = info.name;
       $('obdConnBadge').className = 'badge emerald';
       $('btnObdDisconnect').classList.remove('hidden');
+      if (scanBtn) scanBtn.textContent = '다시 스캔';
     }
 
     const res = await runOneTapScan(
       client,
-      {
-        includeBmwStatic: $('chkObdStatic').checked,
-        includeDdeDynamic: $('chkObdDdeDyn').checked
-      },
-      ({ pct, msg }) => {
-        $('obdProgressBar').style.width = `${pct}%`;
-        $('obdProgressMsg').textContent = msg;
+      { includeBmwStatic: true, includeDdeDynamic: false },
+      ({ pct }) => {
+        const bar = $('obdProgressBar');
+        if (bar) bar.style.width = `${pct}%`;
       }
     );
     state.lastScan = res;
@@ -1413,29 +1798,31 @@ async function handleObdRealScan() {
     showToast('OBD 스캔 완료');
   } catch (err) {
     appendObdLog(`SCAN ERR: ${err.message}`);
-    $('obdProgressMsg').textContent = `오류: ${err.message}`;
     showToast(`스캔 실패: ${err.message}`);
   } finally {
-    $('btnObdScan').disabled = false;
-    $('btnObdSim').disabled = false;
+    if (scanBtn) scanBtn.disabled = false;
+    if (simBtn) simBtn.disabled = false;
+    if (pw) pw.classList.add('hidden');
   }
 }
 
 async function handleObdSimScan() {
-  $('btnObdScan').disabled = true;
-  $('btnObdSim').disabled = true;
+  const scanBtn = $('btnObdScan');
+  const simBtn = $('btnObdSim');
+  if (scanBtn) scanBtn.disabled = true;
+  if (simBtn) simBtn.disabled = true;
   try {
     const res = await runSimulatedScan(({ pct, msg }) => {
-      $('obdProgressBar').style.width = `${pct}%`;
-      $('obdProgressMsg').textContent = msg;
+      const bar = $('obdProgressBar');
+      if (bar) bar.style.width = `${pct}%`;
       appendObdLog(msg);
     });
     state.lastScan = res;
     renderObdResult(res);
     showToast('시뮬레이션 스캔 완료');
   } finally {
-    $('btnObdScan').disabled = false;
-    $('btnObdSim').disabled = false;
+    if (scanBtn) scanBtn.disabled = false;
+    if (simBtn) simBtn.disabled = false;
   }
 }
 
@@ -1494,6 +1881,7 @@ async function saveCurrentObdScan() {
   await saveSnapshotPart('obdScans', state.obdScans);
   const res = await enqueueAction(state.settings, 'append_obd', row, txId, onSyncProgress);
   state.pendingCount = res.remaining ?? (await listOutbox()).length;
+  await applyLatestObdOdometer_();
   renderAll();
   showToast(res.synced ? 'OBD스캔 시트 저장 완료' : 'OBD스캔 로컬 저장 완료');
 }
@@ -1531,6 +1919,7 @@ async function triggerManualOrAutoSync() {
     state.cycles = snap.cycles.length ? snap.cycles : state.cycles;
     state.recalls = snap.recalls.length ? snap.recalls : state.recalls;
     state.obdScans = snap.obdScans;
+    await applyLatestObdOdometer_();
     state.syncStatus = 'online';
     renderAll();
   } catch (err) {
@@ -1549,6 +1938,9 @@ async function boot() {
   state.settings.vin = await getSetting(STORAGE_KEYS.VEHICLE_VIN, '');
   state.settings.tankCapacityL = Number(await getSetting(STORAGE_KEYS.TANK_CAPACITY_L, VEHICLE_DEFAULTS.tankCapacityL)) || VEHICLE_DEFAULTS.tankCapacityL;
   state.settings.currentOdometerKm = Number(await getSetting(STORAGE_KEYS.CURRENT_ODO_KM, VEHICLE_DEFAULTS.initialOdometerKm)) || VEHICLE_DEFAULTS.initialOdometerKm;
+  state.settings.odoUpdatedAt = await getSetting(STORAGE_KEYS.ODO_UPDATED_AT, '');
+  const rawOverrides = await getSetting(STORAGE_KEYS.CYCLE_OVERRIDES, {});
+  state.cycleOverrides = (rawOverrides && typeof rawOverrides === 'object' && !Array.isArray(rawOverrides)) ? rawOverrides : {};
 
   // Load local snapshot (seed demo data if brand new)
   const snap = await loadSnapshot();
@@ -1596,14 +1988,20 @@ async function boot() {
   });
 
   $('btnObdScan').addEventListener('click', handleObdRealScan);
-  $('btnObdSim').addEventListener('click', handleObdSimScan);
+  if ($('btnObdSim')) $('btnObdSim').addEventListener('click', handleObdSimScan);
   $('btnObdDisconnect').addEventListener('click', async () => {
     if (elmClient) await elmClient.disconnect();
+    $('obdConnBadge').textContent = '미연결';
+    $('obdConnBadge').className = 'badge';
+    $('btnObdDisconnect').classList.add('hidden');
+    $('btnObdScan').textContent = 'BLE 스캔';
   });
-  $('btnClearObdLog').addEventListener('click', () => {
-    state.obdLogs = [];
-    $('obdLogBox').textContent = '로그가 비워졌습니다.';
-  });
+  if ($('btnClearObdLog')) {
+    $('btnClearObdLog').addEventListener('click', () => {
+      state.obdLogs = [];
+      if ($('obdLogBox')) $('obdLogBox').textContent = '';
+    });
+  }
   $('btnSaveObd').addEventListener('click', saveCurrentObdScan);
   let stagedTrips = [];
   const normalizeTripToObdRow = (t, fallbackIdx) => {
@@ -1666,6 +2064,7 @@ async function boot() {
   $('tripJsonFile').addEventListener('change', async (e) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
+    $('tripFileName').textContent = files.length === 1 ? files[0].name : `${files[0].name} 외 ${files.length - 1}개`;
     stagedTrips = [];
     const existingTx = new Set(state.obdScans.map((s) => String(s.tx_id || '')).filter(Boolean));
     const batchTx = new Set();
@@ -1735,6 +2134,8 @@ async function boot() {
     $('btnSaveTripJson').classList.add('hidden');
     $('tripImportPreview').classList.add('hidden');
     $('tripJsonFile').value = '';
+    $('tripFileName').textContent = '선택된 파일 없음';
+    await applyLatestObdOdometer_();
     renderAll();
     showToast(lastRes.synced
       ? `주행요약 ${count}건 시트 저장 완료`
@@ -1747,7 +2148,9 @@ async function boot() {
       return;
     }
     state.settings.currentOdometerKm = km;
+    state.settings.odoUpdatedAt = String(state.lastScan?.timestamp || '').slice(0, 10) || todayLocalStr();
     await setSetting(STORAGE_KEYS.CURRENT_ODO_KM, km);
+    await setSetting(STORAGE_KEYS.ODO_UPDATED_AT, state.settings.odoUpdatedAt);
     renderAll();
     showToast(`주행거리 ${formatNumber(km)} km 반영됨`);
   });
@@ -1769,16 +2172,18 @@ async function boot() {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
+  await applyLatestObdOdometer_();
   renderAll();
 
   // Opportunistic background pull when online & configured
   if (isGasConfigured(state.settings) && navigator.onLine) {
     flushOutbox(state.settings, onSyncProgress).then(() => {
-      pullAll(state.settings).then((fresh) => {
+      pullAll(state.settings).then(async (fresh) => {
         state.records = fresh.records;
         state.cycles = fresh.cycles.length ? fresh.cycles : state.cycles;
         state.recalls = fresh.recalls.length ? fresh.recalls : state.recalls;
         state.obdScans = fresh.obdScans;
+        await applyLatestObdOdometer_();
         state.syncStatus = 'online';
         renderAll();
       }).catch(() => {});

@@ -60,6 +60,13 @@ export function addMonthsStr(dateStr, months) {
   return normalizeDateStr(target);
 }
 
+export function addDaysStr(dateStr, days) {
+  const d = parseLocalDate(dateStr);
+  if (!d || !Number.isFinite(days)) return '';
+  const target = new Date(d.getFullYear(), d.getMonth(), d.getDate() + Math.round(days), 12, 0, 0, 0);
+  return normalizeDateStr(target);
+}
+
 export function formatNumber(n, digits = 0) {
   if (n === null || n === undefined || Number.isNaN(Number(n))) return '-';
   return Number(n).toLocaleString('ko-KR', {
@@ -370,6 +377,8 @@ export function computeCycleStatuses(
 
     const intervalKm = toNumberOrNull(c.interval_km);
     const intervalMonths = toNumberOrNull(c.interval_months);
+    const snoozeDays = Math.max(0, toNumberOrNull(c.snooze_days) || 0);
+    const snoozeKm = Math.max(0, toNumberOrNull(c.snooze_km) || 0);
 
     const res = {
       ...c,
@@ -392,7 +401,9 @@ export function computeCycleStatuses(
       windowEndDate: '',
       maxPct: 0,
       bucket: 'ok', // 'urgent' | 'upcoming' | 'ok' | 'none'
-      overdue: false
+      overdue: false,
+      snooze_days: snoozeDays,
+      snooze_km: snoozeKm
     };
 
     if (rule === RULE_TYPES.NONE) {
@@ -411,13 +422,15 @@ export function computeCycleStatuses(
         if (lastYear !== null && lastYear >= y) {
           targetYear = y + 1;
         }
-        res.nextDueDate = makeDateStr(targetYear, md.month, md.day);
+        const baseDue = makeDateStr(targetYear, md.month, md.day);
+        res.nextDueDate = snoozeDays ? addDaysStr(baseDue, snoozeDays) : baseDue;
         res.daysRemaining = diffDays(today, res.nextDueDate);
         if (lastDate) {
           res.daysElapsed = diffDays(lastDate, today);
         }
+        const totalSpan = 365 + snoozeDays;
         const cycleProgress = res.daysRemaining !== null
-          ? Math.max(0, Math.min(130, ((365 - res.daysRemaining) / 365) * 100))
+          ? Math.max(0, Math.min(130, ((totalSpan - res.daysRemaining) / totalSpan) * 100))
           : 0;
         res.timePct = Number(cycleProgress.toFixed(1));
         res.maxPct = res.timePct;
@@ -462,15 +475,17 @@ export function computeCycleStatuses(
     } else {
       // RELATIVE
       if (intervalKm && intervalKm > 0 && lastKm !== null) {
+        const effIntervalKm = intervalKm + snoozeKm;
         res.kmElapsed = Math.max(0, curKm - lastKm);
-        res.nextDueKm = lastKm + intervalKm;
+        res.nextDueKm = lastKm + effIntervalKm;
         res.kmRemaining = res.nextDueKm - curKm;
-        res.kmPct = Number(((res.kmElapsed / intervalKm) * 100).toFixed(1));
+        res.kmPct = Number(((res.kmElapsed / effIntervalKm) * 100).toFixed(1));
         if (res.kmRemaining < 0) res.overdue = true;
       }
       if (intervalMonths && intervalMonths > 0 && lastDate) {
-        const totalDays = intervalMonths * AVG_DAYS_PER_MONTH;
-        res.nextDueDate = addMonthsStr(lastDate, intervalMonths);
+        const totalDays = intervalMonths * AVG_DAYS_PER_MONTH + snoozeDays;
+        const baseDue = addMonthsStr(lastDate, intervalMonths);
+        res.nextDueDate = snoozeDays ? addDaysStr(baseDue, snoozeDays) : baseDue;
         res.daysElapsed = Math.max(0, diffDays(lastDate, today));
         res.daysRemaining = diffDays(today, res.nextDueDate);
         res.timePct = Number(((res.daysElapsed / totalDays) * 100).toFixed(1));
