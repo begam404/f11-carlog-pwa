@@ -26,7 +26,9 @@ function compactWon(n) {
 }
 
 /**
- * 최근 주유별 연비 (km/L) — 단순 꺾은선. 값과 날짜를 각 점에 직접 표시한다.
+ * 최근 주유별 연비 (km/L) — Tesla minimal cockpit 세로 막대.
+ * 이전 막대는 은은한 그레이, 최신 1건만 테슬라 블루(#3E6AE1).
+ * 막대 위 값, 아래 날짜, 얇은 점선 기준선.
  */
 export function renderFuelEconomyChart(container, fuelPoints) {
   const plotted = (fuelPoints || []).filter((p) => p.kmPerL !== null && p.kmPerL !== undefined).slice(-6);
@@ -36,10 +38,10 @@ export function renderFuelEconomyChart(container, fuelPoints) {
   }
 
   const W = 360;
-  const H = 178;
-  const padL = 26;
-  const padR = 16;
-  const padT = 24;
+  const H = 184;
+  const padL = 28;
+  const padR = 8;
+  const padT = 26;
   const padB = 30;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
@@ -47,47 +49,63 @@ export function renderFuelEconomyChart(container, fuelPoints) {
   const vals = plotted.map((p) => p.kmPerL);
   const rawMin = Math.min(...vals);
   const rawMax = Math.max(...vals);
-  const spanV = Math.max(1.5, rawMax - rawMin + 1.2);
-  const minV = Math.max(0, rawMin - (spanV - (rawMax - rawMin)) / 2);
-  const maxV = minV + spanV;
+  const margin = Math.max(0.4, (rawMax - rawMin) * 0.18);
+  const lo = Math.max(0, Math.floor((rawMin - margin) * 2) / 2);
+  let hi = Math.ceil((rawMax + margin) * 2) / 2;
+  if (hi - lo < 1) hi = lo + 1;
+  const span = hi - lo;
+  const mid = lo + span / 2;
 
-  const xAt = (idx) => (plotted.length <= 1 ? padL + plotW / 2 : padL + (idx / (plotted.length - 1)) * plotW);
-  const yAt = (v) => padT + ((maxV - v) / spanV) * plotH;
+  const yAt = (v) => padT + ((hi - v) / span) * plotH;
+  const yHi = yAt(hi);
+  const yMid = yAt(mid);
+  const yBase = yAt(lo);
 
-  let gridSvg = '';
-  for (let t = 0; t <= 2; t++) {
-    const val = minV + (spanV * t) / 2;
-    const y = yAt(val);
-    gridSvg += `
-      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="rgba(226,232,240,0.08)" stroke-width="1"/>
-      <text x="${padL - 4}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="#64748B" font-size="10" font-family="ui-monospace, monospace">${val.toFixed(1)}</text>
-    `;
-  }
+  const slot = plotW / plotted.length;
+  const barW = Math.min(26, slot * 0.48);
 
-  const coords = plotted.map((p, i) => ({ x: xAt(i), y: yAt(p.kmPerL), p }));
-  const polyPts = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
-
-  const dotsSvg = coords.map((c, i) => {
-    const anchor = i === 0 && plotted.length > 1 ? 'start' : (i === plotted.length - 1 && plotted.length > 1 ? 'end' : 'middle');
-    const labelY = Math.max(11, c.y - 8);
+  const barsSvg = plotted.map((p, i) => {
+    const isLatest = i === plotted.length - 1;
+    const cx = padL + slot * i + slot / 2;
+    const h = Math.max(2, ((p.kmPerL - lo) / span) * plotH);
+    const yTop = yBase - h;
+    const x = cx - barW / 2;
+    const valY = Math.max(11, yTop - 6);
+    const fill = isLatest ? 'url(#c1-bar-blue)' : 'url(#c1-bar-gray)';
+    const dateFill = isLatest ? '#8E8E93' : '#6E6E73';
     return `
-      <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3.2" fill="#10B981" stroke="#0A192F" stroke-width="1.2"/>
-      <text x="${c.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="${anchor}" fill="#A7F3D0" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">${c.p.kmPerL.toFixed(1)}</text>
-      <text x="${c.x.toFixed(1)}" y="${H - 9}" text-anchor="${anchor}" fill="#64748B" font-size="10" font-family="ui-monospace, monospace">${escapeXml(shortDate(c.p.date))}</text>
+      <rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${fill}"/>
+      <text x="${cx.toFixed(1)}" y="${valY.toFixed(1)}" text-anchor="middle" fill="#F5F5F5" font-size="12" font-weight="600" font-family="'Pretendard', -apple-system, sans-serif">${p.kmPerL.toFixed(1)}</text>
+      <text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="${dateFill}" font-size="11.5" font-weight="500" font-family="'Pretendard', -apple-system, sans-serif">${escapeXml(shortDate(p.date))}</text>
     `;
   }).join('');
 
   container.innerHTML = `
     <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="최근 주유별 연비 그래프">
-      ${gridSvg}
-      <polyline points="${polyPts}" fill="none" stroke="#10B981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-      ${dotsSvg}
+      <defs>
+        <linearGradient id="c1-bar-gray" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#4A4A4F"/>
+          <stop offset="100%" stop-color="#2E2E32"/>
+        </linearGradient>
+        <linearGradient id="c1-bar-blue" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#5A82F2"/>
+          <stop offset="100%" stop-color="#3E6AE1"/>
+        </linearGradient>
+      </defs>
+      <line x1="${padL}" y1="${yHi.toFixed(1)}" x2="${W - padR}" y2="${yHi.toFixed(1)}" stroke="#1F1F23" stroke-width="1" stroke-dasharray="2 3"/>
+      <line x1="${padL}" y1="${yMid.toFixed(1)}" x2="${W - padR}" y2="${yMid.toFixed(1)}" stroke="#1F1F23" stroke-width="1" stroke-dasharray="2 3"/>
+      <text x="${padL - 6}" y="${(yHi + 3.5).toFixed(1)}" text-anchor="end" fill="#5C5C60" font-size="10.5" font-family="'Pretendard', -apple-system, sans-serif">${hi.toFixed(1)}</text>
+      <text x="${padL - 6}" y="${(yMid + 3.5).toFixed(1)}" text-anchor="end" fill="#5C5C60" font-size="10.5" font-family="'Pretendard', -apple-system, sans-serif">${mid.toFixed(1)}</text>
+      ${barsSvg}
+      <line x1="${padL}" y1="${yBase.toFixed(1)}" x2="${W - padR}" y2="${yBase.toFixed(1)}" stroke="#262626" stroke-width="1"/>
     </svg>
   `;
 }
 
 /**
- * 최근 주유 단가·금액 — 최근 6건 세로 막대. 위: 주유 금액, 막대 위: 단가(원/L), 아래: 날짜.
+ * 최근 주유 단가·금액 — Tesla minimal cockpit 세로 막대.
+ * 막대 높이 = 주유 금액, 위: 금액(7.5만), 아래: 단가(1,580원) → 날짜 별도 줄(겹침 없음).
+ * 최신 1건만 테슬라 블루(#3E6AE1).
  */
 export function renderUnitPriceChart(container, fuelPoints) {
   const pts = (fuelPoints || []).filter((p) => p.unit_price !== null && p.unit_price > 0).slice(-6);
@@ -96,26 +114,21 @@ export function renderUnitPriceChart(container, fuelPoints) {
     return;
   }
 
-  const prices = pts.map((p) => p.unit_price);
-  const minP = Math.min(...prices);
-  const maxP = Math.max(...prices);
-  const span = Math.max(60, maxP - minP);
-  const base = minP - span * 0.25;
-  const top = maxP + span * 0.25;
-  const innerH = 74;
+  const amounts = pts.map((p) => Number(p.amount) || 0);
+  const maxAmt = Math.max(...amounts, 1);
 
-  const cols = pts.map((p) => {
-    const frac = Math.max(0.08, Math.min(1, (p.unit_price - base) / (top - base)));
-    const barPx = Math.max(8, Math.round(innerH * frac));
+  const cols = pts.map((p, i) => {
+    const isLatest = i === pts.length - 1;
+    const amt = Number(p.amount) || 0;
+    const h = Math.max(4, Math.round((amt / maxAmt) * 100));
     return `
-      <div class="price-col" title="${escapeXml(`${p.date} · ${formatNumber(p.unit_price)}원/L · ${formatKRW(p.amount)}`)}">
+      <div class="price-col${isLatest ? ' latest' : ''}" title="${escapeXml(`${p.date} · ${formatNumber(p.unit_price)}원/L · ${formatKRW(p.amount)}`)}">
         <div class="price-amt">${escapeXml(compactWon(p.amount))}</div>
         <div class="price-track">
-          <div class="price-bar" style="height:${barPx}px">
-            <span class="price-unit">${formatNumber(p.unit_price)}원</span>
-          </div>
+          <div class="price-bar" style="height:${h}%"></div>
         </div>
-        <div class="price-date">${escapeXml(shortDate(p.date))}</div>
+        <span class="price-unit">${formatNumber(p.unit_price)}원</span>
+        <span class="price-date">${escapeXml(shortDate(p.date))}</span>
       </div>
     `;
   }).join('');
@@ -131,7 +144,7 @@ export function renderCategorySpendChart(container, spendSummary) {
   }
 
   const rows = cats.map((c) => {
-    const color = CATEGORY_COLORS[c.category] || '#64FFDA';
+    const color = CATEGORY_COLORS[c.category] || '#3E6AE1';
     return `
       <div class="spend-row">
         <div class="spend-top">

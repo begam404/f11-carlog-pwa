@@ -19,12 +19,12 @@ export const DEFAULT_CATEGORIES = [
 ];
 
 export const CATEGORY_COLORS = {
-  '주유': '#38bdf8',
-  '정비': '#10b981',
-  '수리': '#ef4444',
-  '세금·보험·검사': '#f59e0b',
-  '세차': '#8b5cf6',
-  '기타': '#94a3b8'
+  '주유': '#3E6AE1',
+  '정비': '#30D158',
+  '수리': '#FF9F0A',
+  '세금·보험·검사': '#8E8E93',
+  '세차': '#5A82F2',
+  '기타': '#5C5C60'
 };
 
 export const RULE_TYPES = {

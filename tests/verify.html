@@ -9,7 +9,7 @@
 <body>
   <main class="app-main" style="padding:20px 14px">
     <h1 style="margin:0 0 6px;font-size:20px">F11 CarLog PWA 단위 테스트</h1>
-    <p id="summary" style="color:#94a3b8;margin:0 0 14px">실행 중...</p>
+    <p id="summary" style="color:#8E8E93;margin:0 0 14px">실행 중...</p>
     <div id="results" class="list"></div>
   </main>
   <script type="module">
@@ -222,7 +222,7 @@
 
     const passed = results.filter((r) => r.ok).length;
     document.getElementById('summary').innerHTML =
-      `<strong style="color:${passed === results.length ? '#10b981' : '#ef4444'}">${passed} / ${results.length} 통과</strong>`;
+      `<strong style="color:${passed === results.length ? '#30D158' : '#FF453A'}">${passed} / ${results.length} 통과</strong>`;
 
     document.getElementById('results').innerHTML = results.map((r) => `
       <div class="record-item">
@@ -230,7 +230,7 @@
           <div class="record-title">${r.name}</div>
           <span class="badge ${r.ok ? 'emerald' : 'rose'}">${r.ok ? 'PASS' : 'FAIL'}</span>
         </div>
-        ${r.error ? `<div class="record-meta" style="color:#fca5a5">${r.error}</div>` : ''}
+        ${r.error ? `<div class="record-meta" style="color:#FF6961">${r.error}</div>` : ''}
       </div>
     `).join('');
   </script>
