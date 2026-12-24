@@ -304,7 +304,39 @@ function handleUpdateRecall_(ss, rc) {
   return { ok: true, recall_id: rc.recall_id };
 }
 
-function handleAppendObd_(ss, scan) {
+function isBlankVal_(v) {
+  return v === undefined || v === null || v === '';
+}
+
+function normalizeObdPayload_(scan) {
+  var out = {};
+  var k;
+  for (k in scan) {
+    if (Object.prototype.hasOwnProperty.call(scan, k)) {
+      out[k] = scan[k];
+    }
+  }
+  if (isBlankVal_(out.timestamp) && !isBlankVal_(out.scanned_at)) out.timestamp = out.scanned_at;
+  if (isBlankVal_(out.engine_oil_c) && !isBlankVal_(out.oil_c)) out.engine_oil_c = out.oil_c;
+  if (isBlankVal_(out.iat_c) && !isBlankVal_(out.intake_c)) out.iat_c = out.intake_c;
+  if (isBlankVal_(out.fuel_level_pct) && !isBlankVal_(out.fuel_pct)) out.fuel_level_pct = out.fuel_pct;
+  if (isBlankVal_(out.egs_oil_c) && !isBlankVal_(out.atf_c)) out.egs_oil_c = out.atf_c;
+  if (isBlankVal_(out.dpf_soot_g) && !isBlankVal_(out.dpf_soot)) out.dpf_soot_g = out.dpf_soot;
+  if (isBlankVal_(out.dtc_stored) && !isBlankVal_(out.dtc_codes)) out.dtc_stored = out.dtc_codes;
+  if (isBlankVal_(out.adapter) && out.source === 'nbt_most2_trip') out.adapter = 'HU_NBT MOST2 + CDS';
+  if (!isBlankVal_(out.dpf_regen_interrupted)) {
+    var ri = out.dpf_regen_interrupted;
+    if (ri === true || ri === 1 || String(ri).toUpperCase() === 'TRUE' || String(ri) === '1') {
+      out.dpf_regen_interrupted = 'TRUE';
+    } else if (ri === false || ri === 0 || String(ri).toUpperCase() === 'FALSE' || String(ri) === '0') {
+      out.dpf_regen_interrupted = 'FALSE';
+    }
+  }
+  return out;
+}
+
+function handleAppendObd_(ss, rawScan) {
+  var scan = normalizeObdPayload_(rawScan || {});
   var sh = ss.getSheetByName(TABS.OBD);
   var txId = scan.tx_id || '';
   if (txId && findRowIndexByColumn_(sh, 'tx_id', TABS.OBD, txId) > 0) {
@@ -312,7 +344,7 @@ function handleAppendObd_(ss, scan) {
   }
   if (!scan.scan_id) scan.scan_id = 'obd_' + new Date().getTime();
   sh.appendRow(objectToRow_(TABS.OBD, scan));
-  return { ok: true, deduped: false, scan_id: scan.scan_id };
+  return { ok: true, deduped: false, scan_id: scan.scan_id, tx_id: txId };
 }
 
 function handleBulkImport_(ss, payload) {

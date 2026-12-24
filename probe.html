@@ -24,8 +24,8 @@
   <main class="app-main" style="padding-bottom:32px">
     <div class="banner warn">
       <div>
-        <strong>MOST2-LIVE 충돌 경고</strong><br>
-        <code>EGS(18)</code>·<code>VTG(19)</code>·<code>DDE(12)</code>는 차량 HU_NBT의 <code>MOST2-LIVE</code>와 동일한 테스터 주소(<code>0x6F1</code>)를 공유합니다. 실행 시 MOST2 오버레이가 일시 해제될 수 있으며, 종료 후 <strong>즐겨찾기 8번(또는 재시동)</strong>으로 복구하세요. 쓰기 명령(<code>2C/2E/31/11/14</code>)은 전혀 전송하지 않습니다.
+        <strong>정차 중 MOST2를 중지한 뒤 실행</strong><br>
+        이 프로브와 HU_NBT의 MOST2는 테스터 주소 <code>0x6F1</code>을 공유합니다. HU 진단을 일시정지한 뒤 스윕을 시작하세요. 스윕을 마치면 BLE 연결을 해제합니다. 그다음 Vgate를 분리하고 HU 진단을 재개하세요.
       </div>
     </div>
 
@@ -50,8 +50,14 @@
         </div>
       </div>
       <div class="check-row" style="margin-top:4px">
-        <input type="checkbox" id="chkPtCan" checked>
-        <label for="chkPtCan" style="font-size:12px">EGS/VTG/DDE 조회 포함 (MOST2 일시 끊김 주의)</label>
+        <input type="checkbox" id="chkPtCan">
+        <label for="chkPtCan" style="font-size:12px">EGS/VTG/DDE 조회 포함 (기본 해제 · MOST2 끊김 주의)</label>
+      </div>
+      <div class="btn-row">
+        <label class="check-row">
+          <input type="checkbox" id="chkMostStopped">
+          <span>정차했고 HU_NBT의 진단 리더를 일시정지했습니다.</span>
+        </label>
       </div>
       <div class="btn-row">
         <button id="btnConnect" class="btn primary">1. BLE 어댑터 연결</button>
@@ -162,7 +168,13 @@
     });
 
     $('btnRun').addEventListener('click', async () => {
+      if (!$('chkMostStopped').checked) {
+        $('progressText').textContent = '스윕 전에 HU 진단을 일시정지하고 확인란을 선택하세요.';
+        return;
+      }
       $('btnRun').disabled = true;
+      $('btnConnect').disabled = true;
+      $('chkMostStopped').disabled = true;
       $('btnDownload').disabled = true;
       const compareNoCra = $('chkCraCompare').checked;
       report = {
@@ -238,17 +250,31 @@
           }
         }
 
-        await restoreObdBroadcast(client);
         report.finished_at = new Date().toISOString();
-        $('progressText').textContent = 'v2 스윕 완료! JSON을 다운로드하세요.';
-        $('btnDownload').disabled = false;
         addLog('=== PROBE v2 COMPLETE ===');
       } catch (e) {
         addLog(`PROBE ERR: ${e.message}`);
         $('progressText').textContent = `오류: ${e.message}`;
-        $('btnDownload').disabled = Boolean(!report);
       } finally {
-        $('btnRun').disabled = !client.connected;
+        try {
+          if (client.connected) await restoreObdBroadcast(client);
+        } finally {
+          try {
+            await client.disconnect();
+            $('statusBadge').textContent = '연결 해제';
+            $('statusBadge').className = 'badge rose';
+            if (report.finished_at) {
+              $('progressText').textContent = '스윕 완료 · BLE 연결 해제 · JSON 다운로드 가능';
+            }
+          } catch (e) {
+            addLog(`BLE 연결 해제 실패: ${e.message}`);
+            $('progressText').textContent = 'BLE 연결을 해제하지 못했습니다. Vgate를 분리하세요.';
+          }
+          $('btnDownload').disabled = false;
+          $('btnConnect').disabled = false;
+          $('chkMostStopped').checked = false;
+          $('chkMostStopped').disabled = false;
+        }
       }
     });
 

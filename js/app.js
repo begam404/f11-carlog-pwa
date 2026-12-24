@@ -531,18 +531,27 @@ function renderTabObd() {
   $('obdHistoryList').innerHTML = list.length
     ? list.slice(0, 20).map((s) => {
       const dtcCount = (s.dtc_stored ? String(s.dtc_stored).split(',').filter(Boolean).length : 0);
+      const isTrip = s.source === 'nbt_most2_trip';
+      const meta = [];
+      if (s.odometer_km) meta.push(`${formatNumber(s.odometer_km)}km`);
+      if (s.battery_v !== '' && s.battery_v !== null && s.battery_v !== undefined) meta.push(`${s.battery_v}V`);
+      if (s.coolant_c !== '' && s.coolant_c !== null && s.coolant_c !== undefined) meta.push(`냉각 ${s.coolant_c}°C`);
+      else if (s.max_clt_c !== '' && s.max_clt_c !== null && s.max_clt_c !== undefined) meta.push(`최고냉각 ${s.max_clt_c}°C`);
+      if (s.egs_oil_c !== '' && s.egs_oil_c !== null && s.egs_oil_c !== undefined) meta.push(`미션 ${s.egs_oil_c}°C`);
+      else if (s.max_atf_c !== '' && s.max_atf_c !== null && s.max_atf_c !== undefined) meta.push(`최고ATF ${s.max_atf_c}°C`);
+      if (s.fuel_l !== '' && s.fuel_l !== null && s.fuel_l !== undefined) meta.push(`연료 ${s.fuel_l}L`);
+      if (s.ambient_temp_c !== '' && s.ambient_temp_c !== null && s.ambient_temp_c !== undefined) meta.push(`외기 ${s.ambient_temp_c}°C`);
+      if (s.dpf_soot_g !== '' && s.dpf_soot_g !== null && s.dpf_soot_g !== undefined) meta.push(`DPF ${s.dpf_soot_g}g`);
       return `
         <div class="record-item">
           <div class="record-top">
             <div class="record-title">${esc(String(s.timestamp || '').replace('T', ' ').slice(0, 16))}</div>
-            <span class="badge ${dtcCount ? 'rose' : 'emerald'}">${dtcCount ? `DTC ${dtcCount}` : '정상'}</span>
+            <div style="display:flex;gap:4px">
+              <span class="badge ${isTrip ? 'sky' : ''}">${isTrip ? 'MOST2' : 'BLE'}</span>
+              <span class="badge ${dtcCount ? 'rose' : 'emerald'}">${dtcCount ? `DTC ${dtcCount}` : '정상'}</span>
+            </div>
           </div>
-          <div class="record-meta">
-            ${s.odometer_km ? `${formatNumber(s.odometer_km)}km · ` : ''}
-            ${s.battery_v ? `${s.battery_v}V · ` : ''}
-            ${s.coolant_c !== '' && s.coolant_c !== null && s.coolant_c !== undefined ? `냉각 ${s.coolant_c}°C · ` : ''}
-            ${s.egs_oil_c !== '' && s.egs_oil_c !== null && s.egs_oil_c !== undefined ? `미션 ${s.egs_oil_c}°C` : ''}
-          </div>
+          <div class="record-meta">${esc(meta.join(' · ') || s.adapter || '-')}</div>
         </div>
       `;
     }).join('')
@@ -1596,50 +1605,41 @@ async function boot() {
     $('obdLogBox').textContent = '로그가 비워졌습니다.';
   });
   $('btnSaveObd').addEventListener('click', saveCurrentObdScan);
-  let stagedTrip = null;
-  $('tripJsonFile').addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const t = JSON.parse(await file.text());
-      stagedTrip = t;
-      $('tripImportPreview').classList.remove('hidden');
-      $('tripImportPreview').innerHTML =
-        `샘플 <strong>${esc(t.samples ?? 0)}</strong> · 연료 <strong>${esc(t.fuel_l ?? '-')}L</strong> · 주행가능 <strong>${esc(t.range_km ?? '-')}km</strong> · SOC <strong>${esc(t.battery_soc_pct ?? '-')}%</strong><br>` +
-        `외기 <strong>${esc(t.ambient_temp_c ?? '-')}°C</strong> · 시동냉각 <strong>${esc(t.start_clt_c ?? '-')}°C</strong> · 75°C 웜업 <strong>${esc(t.warmup_to_75c_s ?? '-')}초</strong><br>` +
-        `최저전압 <strong>${esc(t.min_batt_v ?? '-')}V</strong> · 차압(I/L) <strong>${esc(t.diffp_idle_hpa ?? '-')}/${esc(t.diffp_load_hpa ?? '-')} hPa</strong> · 재생중단 <strong>${t.dpf_regen_interrupted ? '있음' : '없음'}</strong>`;
-      $('btnSaveTripJson').classList.remove('hidden');
-    } catch (err) {
-      stagedTrip = null;
-      $('tripImportPreview').classList.remove('hidden');
-      $('tripImportPreview').textContent = `JSON 파싱 오류: ${err.message}`;
-      $('btnSaveTripJson').classList.add('hidden');
-    }
-  });
-  $('btnSaveTripJson').addEventListener('click', async () => {
-    if (!stagedTrip) return;
-    const t = stagedTrip;
-    const txId = generateUuid();
-    const row = {
-      scan_id: `trip_${Date.now()}`,
+  let stagedTrips = [];
+  const normalizeTripToObdRow = (t, fallbackIdx) => {
+    const txId = String(t.tx_id || '').trim() || generateUuid();
+    const regenInt = t.dpf_regen_interrupted === true || t.dpf_regen_interrupted === 1 ||
+      String(t.dpf_regen_interrupted).toUpperCase() === 'TRUE' || String(t.dpf_regen_interrupted) === '1';
+    const rawStr = typeof t.raw_json === 'string' && t.raw_json
+      ? t.raw_json
+      : JSON.stringify(t);
+    const memoStr = t.memo || `주행요약 (${t.trip_km ?? 0}km, ${t.trip_min ?? 0}분)`;
+    const odo = toNumberOrNull(t.odometer_km);
+    return {
+      scan_id: `trip_${Date.now()}_${fallbackIdx}`,
       tx_id: txId,
-      timestamp: new Date().toISOString(),
-      odometer_km: state.settings.currentOdometerKm,
-      adapter: 'HU_NBT MOST2 + CDS',
-      vin: state.settings.vin || '',
-      rpm: '', coolant_c: '', iat_c: '',
-      boost_bar: t.max_boost_bar ?? '',
-      egt_pre_dpf_c: t.max_egt_c ?? '',
-      battery_v: t.avg_batt_v ?? '',
-      module_v: '', fuel_level_pct: '', accel_pct: '',
-      egs_oil_c: t.max_atf_c ?? '',
-      vtg_front_nm: '', vtg_target_nm: '',
-      engine_oil_c: t.max_eoil_c ?? '',
-      post_ic_c: '',
-      dpf_soot_g: t.dpf_soot_g ?? '',
+      timestamp: t.scanned_at || t.timestamp || new Date().toISOString(),
+      odometer_km: odo !== null ? odo : state.settings.currentOdometerKm,
+      adapter: t.adapter || 'HU_NBT MOST2 + CDS',
+      vin: t.vin || state.settings.vin || '',
+      rpm: t.rpm ?? '',
+      coolant_c: t.coolant_c ?? '',
+      iat_c: t.intake_c ?? t.iat_c ?? '',
+      boost_bar: t.boost_bar ?? t.max_boost_bar ?? '',
+      egt_pre_dpf_c: t.max_egt_c ?? t.egt_pre_dpf_c ?? '',
+      battery_v: t.battery_v ?? t.avg_batt_v ?? '',
+      module_v: t.module_v ?? '',
+      fuel_level_pct: t.fuel_pct ?? t.fuel_level_pct ?? '',
+      accel_pct: t.accel_pct ?? '',
+      egs_oil_c: t.atf_c ?? t.egs_oil_c ?? t.max_atf_c ?? '',
+      vtg_front_nm: t.vtg_front_nm ?? '',
+      vtg_target_nm: t.vtg_target_nm ?? '',
+      engine_oil_c: t.oil_c ?? t.engine_oil_c ?? t.max_eoil_c ?? '',
+      post_ic_c: t.post_ic_c ?? '',
+      dpf_soot_g: t.dpf_soot ?? t.dpf_soot_g ?? '',
       dpf_ash_g: t.dpf_ash_g ?? '',
-      dpf_diff_bar: '',
-      dpf_regen_active: '',
+      dpf_diff_bar: t.dpf_diff_bar ?? '',
+      dpf_regen_active: t.dpf_regen_active ?? '',
       dpf_dist_since_km: t.dpf_dist_since_km ?? '',
       dpf_avg_regen_km: t.dpf_avg_regen_km ?? '',
       fuel_l: t.fuel_l ?? '',
@@ -1654,22 +1654,91 @@ async function boot() {
       max_atf_c: t.max_atf_c ?? '',
       diffp_idle_hpa: t.diffp_idle_hpa ?? '',
       diffp_load_hpa: t.diffp_load_hpa ?? '',
-      dpf_regen_interrupted: t.dpf_regen_interrupted ? 'TRUE' : 'FALSE',
-      dtc_stored: '', dtc_pending: '',
-      raw_json: JSON.stringify(t),
-      memo: `주행요약 (${t.trip_km ?? 0}km, ${t.trip_min ?? 0}분)`,
-      source: 'nbt_most2_trip'
+      dpf_regen_interrupted: regenInt ? 'TRUE' : 'FALSE',
+      dtc_stored: Array.isArray(t.dtc_codes) ? t.dtc_codes.join(',') : (t.dtc_codes ?? t.dtc_stored ?? ''),
+      dtc_pending: Array.isArray(t.dtc_pending) ? t.dtc_pending.join(',') : (t.dtc_pending ?? ''),
+      raw_json: rawStr,
+      memo: memoStr,
+      source: t.source || 'nbt_most2_trip',
+      _samples: t.samples ?? 0
     };
-    state.obdScans.push(row);
+  };
+  $('tripJsonFile').addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+    stagedTrips = [];
+    const existingTx = new Set(state.obdScans.map((s) => String(s.tx_id || '')).filter(Boolean));
+    const batchTx = new Set();
+    let dupCount = 0;
+    let errCount = 0;
+    let idx = 0;
+    for (const file of files) {
+      try {
+        const parsed = JSON.parse(await file.text());
+        const items = Array.isArray(parsed) ? parsed : [parsed];
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue;
+          const row = normalizeTripToObdRow(item, idx++);
+          if (item.tx_id && (existingTx.has(row.tx_id) || batchTx.has(row.tx_id))) {
+            dupCount++;
+            continue;
+          }
+          batchTx.add(row.tx_id);
+          stagedTrips.push(row);
+        }
+      } catch {
+        errCount++;
+      }
+    }
+    $('tripImportPreview').classList.remove('hidden');
+    if (stagedTrips.length === 0) {
+      $('tripImportPreview').innerHTML =
+        `선택 파일 <strong>${files.length}개</strong> · 신규 <strong>0건</strong>` +
+        `${dupCount ? ` · 중복 제외 <strong>${dupCount}건</strong>` : ''}` +
+        `${errCount ? ` · 파싱 오류 <strong>${errCount}개</strong>` : ''}`;
+      $('btnSaveTripJson').classList.add('hidden');
+      return;
+    }
+    const latest = stagedTrips[stagedTrips.length - 1];
+    $('tripImportPreview').innerHTML =
+      `파일 <strong>${files.length}개</strong> · 신규 <strong>${stagedTrips.length}건</strong>` +
+      `${dupCount ? ` · 중복 제외 <strong>${dupCount}건</strong>` : ''}` +
+      `${errCount ? ` · 오류 <strong>${errCount}개</strong>` : ''}<br>` +
+      `최근: 연료 <strong>${esc(latest.fuel_l !== '' ? latest.fuel_l : '-')}L</strong> · ` +
+      `주행가능 <strong>${esc(latest.range_km !== '' ? latest.range_km : '-')}km</strong> · ` +
+      `SOC <strong>${esc(latest.battery_soc_pct !== '' ? latest.battery_soc_pct : '-')}%</strong> · ` +
+      `외기 <strong>${esc(latest.ambient_temp_c !== '' ? latest.ambient_temp_c : '-')}°C</strong><br>` +
+      `최저전압 <strong>${esc(latest.min_batt_v !== '' ? latest.min_batt_v : '-')}V</strong> · ` +
+      `차압(I/L) <strong>${esc(latest.diffp_idle_hpa !== '' ? latest.diffp_idle_hpa : '-')}/${esc(latest.diffp_load_hpa !== '' ? latest.diffp_load_hpa : '-')} hPa</strong> · ` +
+      `재생중단 <strong>${latest.dpf_regen_interrupted === 'TRUE' ? '있음' : '없음'}</strong>`;
+    $('btnSaveTripJson').textContent = stagedTrips.length === 1
+      ? '주행요약 1행 시트 저장'
+      : `주행요약 ${stagedTrips.length}건 시트 일괄 저장`;
+    $('btnSaveTripJson').classList.remove('hidden');
+  });
+  $('btnSaveTripJson').addEventListener('click', async () => {
+    if (!stagedTrips.length) return;
+    const toSave = stagedTrips.map((r) => {
+      const copy = { ...r };
+      delete copy._samples;
+      return copy;
+    });
+    state.obdScans.push(...toSave);
     await saveSnapshotPart('obdScans', state.obdScans);
-    const res = await enqueueAction(state.settings, 'append_obd', row, txId, onSyncProgress);
-    state.pendingCount = res.remaining ?? (await listOutbox()).length;
-    stagedTrip = null;
+    let lastRes = { synced: false, remaining: 0 };
+    for (const row of toSave) {
+      lastRes = await enqueueAction(state.settings, 'append_obd', row, row.tx_id, onSyncProgress);
+    }
+    state.pendingCount = lastRes.remaining ?? (await listOutbox()).length;
+    const count = toSave.length;
+    stagedTrips = [];
     $('btnSaveTripJson').classList.add('hidden');
     $('tripImportPreview').classList.add('hidden');
     $('tripJsonFile').value = '';
     renderAll();
-    showToast(res.synced ? '주행요약 1행 시트 저장 완료' : '주행요약 1행 로컬 저장 완료');
+    showToast(lastRes.synced
+      ? `주행요약 ${count}건 시트 저장 완료`
+      : `주행요약 ${count}건 로컬 저장 완료`);
   });
   $('btnApplyObdOdo').addEventListener('click', async () => {
     const km = state.lastScan?.odometer_km;

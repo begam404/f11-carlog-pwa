@@ -32,10 +32,14 @@ Web Bluetooth 및 Service Worker는 `https://` 환경이 필요합니다.
    - 시트가 연결된 상태면 `bulk_import`로 Google Sheets에도 중복 없이 적재됩니다.
 
 ## 4. 실차 OBD 스캔 및 MOST2-LIVE 공존 주의사항
-- 보유 차량의 `HU_NBT`에서 **`RC3-MOST2-LIVE`**가 내부 MOST 터널을 통해 DDE `2C 01 F303` 동적 묶음을 주기적으로 사용합니다.
-- 따라서 기본 원탭 스캔은 충돌이 없는 **표준 OBD-II(`01`/`03`/`07`/`09`) + BMW 정적 UDS(KOMBI `22 D1 0D`, EGS `22 DA 12`, VTG `22 40 03`/`40 02`)**만 수행합니다.
-- DDE `2C 01 F303`(엔진오일/인터쿨러 후단/DPF 수트·애쉬·차압·재생)는 **명시적 옵트인 체크박스(기본 OFF)**로 분리되어 있으며, 완료 후 `finally`에서 `2C 03 F303` 정리 명령을 자동 수행합니다.
-- 최초 연동 전 **`probe.html`**로 정차(P단) 상태에서 읽기 전용 1분 프로브를 실행해 JSON 로그를 확보하는 것을 권장합니다.
+
+MOST2-LIVE와 Vgate 등 외부 스캐너는 BMW 테스터 주소 `0x6F1`을 공유할 수 있습니다. 정차 상태에서 HU 진단을 먼저 일시정지하고 외부 스캔을 시작하세요.
+
+1. ENET에 연결한 PC에서 `py C:\nbt-work\nbt-f11-diag\tools\most_trial.py probe-pause`를 실행합니다. HU에서 일시정지를 확인한 뒤 Vgate를 연결하세요.
+2. `probe.html`에서 확인란을 선택하고 스윕을 실행합니다. 스윕을 마치면 BLE 연결을 해제하며, 로그는 JSON으로 내려받을 수 있습니다.
+3. Vgate를 분리한 뒤 즐겨찾기 8번을 누릅니다. HU가 일시정지를 해제하고 MOST2를 다시 시작합니다. ENET에서 `probe-resume`으로 같은 재개 요청을 보낼 수 있습니다.
+
+자동 주행요약은 HU의 `trips/pending/`에 저장합니다. `scripts/Sync-NbtTrips.ps1`이 ENET SSH로 회수해 기존 `append_obd` API에 전송합니다. 무선 Android Auto 동글을 통한 폰 직접 회수는 지원하지 않습니다.
 
 ## 5. 부분주유 연비 보정식
 - 표준 탱크 용량: **70L** (설정에서 변경 가능)
