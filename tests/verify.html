@@ -23,6 +23,8 @@
       decodeMode01,
       decodeDtcFrames,
       decodeVin,
+      decodeKombiOdo,
+      decodeIsoTpFrames,
       decodeEgsOilTemp,
       decodeVtgTorque,
       decodeDdeDriveBundle,
@@ -156,6 +158,19 @@
     test('Mode 09 VIN 멀티프레임 디코딩', () => {
       const vin = decodeVin('7E8 10 14 49 02 01 57 42 41\n7E8 21 58 42 39 31 30 30 44\n7E8 22 44 30 30 30 30 30 31');
       eq(vin, 'WBAXB9100DD000001');
+    });
+
+    test('KOMBI D10D 멀티프레임(10 0B) 재조립 & expectedCanId 필터', () => {
+      const odo = decodeKombiOdo('660F1100B62D10D0001\n660F12186A000000000');
+      eq(odo.ok, true);
+      eq(odo.km, 100000);
+
+      const filtered = decodeIsoTpFrames(
+        '612F104624034AA\n660F1100B62D10D0001\n660F12186A000000000',
+        { extendedAddress: true, expectedCanId: '660' }
+      );
+      eq(filtered[0], 0x62);
+      eq(filtered[1], 0xD1);
     });
 
     test('EGS DA12 미션오일 온도 (0x0052 -> 34°C, 0xFFFF -> invalid)', () => {

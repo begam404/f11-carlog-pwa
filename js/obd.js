@@ -34,13 +34,14 @@ export function isElmError(raw) {
  *
  * Works with both `ATH1` (e.g. `618 12 05 62 DA 12 00 52`) and headerless responses.
  */
-export function decodeIsoTpFrames(raw, { extendedAddress = false } = {}) {
+export function decodeIsoTpFrames(raw, { extendedAddress = false, expectedCanId = null } = {}) {
   const lines = cleanLines(raw).filter(
     (l) => !/NO DATA|ERROR|SEARCHING|OK|\?|STOPPED/i.test(l)
   );
   if (lines.length === 0) return [];
 
   const framePayloads = [];
+  const wantId = expectedCanId ? String(expectedCanId).toUpperCase() : null;
 
   for (const line of lines) {
     const compact = line.replace(/\s+/g, '').toUpperCase();
@@ -49,6 +50,8 @@ export function decodeIsoTpFrames(raw, { extendedAddress = false } = {}) {
     // Detect 11-bit CAN header (3 hex nibbles, e.g., 7E8..., 612..., 618..., 660...)
     let bodyHex = compact;
     if (compact.length >= 7 && compact.length % 2 === 1 && /^[0-7][0-9A-F]{2}/.test(compact)) {
+      const canId = compact.slice(0, 3);
+      if (wantId && canId !== wantId) continue;
       bodyHex = compact.slice(3);
     }
 
@@ -509,7 +512,7 @@ export class ElmBleClient {
   }
 }
 
-async function initElm(client) {
+export async function initElm(client) {
   const initRes = { version: '', voltage: null, atceaSupported: false };
   try {
     await client.sendCommand('ATZ', 4000);
@@ -520,6 +523,8 @@ async function initElm(client) {
   await client.sendCommand('ATL0', 1500);
   await client.sendCommand('ATS0', 1500);
   await client.sendCommand('ATH1', 1500);
+  await client.sendCommand('ATCAF1', 1500);
+  await client.sendCommand('ATST64', 1500);
   await client.sendCommand('ATSP6', 2000);
   const ati = await client.sendCommand('ATI', 1500).catch(() => '');
   initRes.version = cleanLines(ati).join(' ');
@@ -529,24 +534,30 @@ async function initElm(client) {
   return initRes;
 }
 
-async function restoreObdBroadcast(client) {
+export async function restoreObdBroadcast(client) {
+  await client.sendCommand('ATFCSM0', 1200).catch(() => {});
   await client.sendCommand('ATCEA', 1200).catch(() => {});
   await client.sendCommand('ATCRA', 1200).catch(() => {});
-  await client.sendCommand('ATFCSM0', 1200).catch(() => {});
   await client.sendCommand('ATSH7DF', 1200).catch(() => {});
 }
 
-async function selectBmwEcu(client, ecuAddr, { withFlowControl = false } = {}) {
+export async function selectBmwEcu(client, ecuAddr, { withFlowControl = true, useCra = true } = {}) {
   const ecuHex = ecuAddr.toString(16).padStart(2, '0').toUpperCase();
   const rxId = `6${ecuHex}`;
+  await client.sendCommand('ATFCSM0', 1200).catch(() => {});
+  await client.sendCommand('ATCRA', 1200).catch(() => {});
+  await client.sendCommand('ATCEA', 1200).catch(() => {});
   await client.sendCommand('ATSH6F1', 1500);
   const cea = await client.sendCommand(`ATCEA${ecuHex}`, 1500);
   if (isElmError(cea)) return { ok: false, error: `ATCEA${ecuHex} 미지원` };
-  await client.sendCommand(`ATCRA${rxId}`, 1500);
+  if (useCra) {
+    await client.sendCommand(`ATCRA${rxId}`, 1500);
+  }
   if (withFlowControl) {
     await client.sendCommand('ATFCSH6F1', 1500);
     await client.sendCommand(`ATFCSD${ecuHex}300000`, 1500);
     await client.sendCommand('ATFCSM1', 1500);
+    await client.sendCommand('ATCAF1', 1500);
   }
   return { ok: true };
 }
@@ -612,8 +623,8 @@ export async function runOneTapScan(client, options = {}, onProgress = null) {
     ['0133', 'baro_mbar'],
     ['013C', 'egt_pre_dpf_c'],
     ['0142', 'module_v'],
-    ['0149', 'accel_pct'],
-    ['012F', 'fuel_level_pct']
+    ['0149', 'accel_pct']
+    // 012F (fuel level) confirmed unsupported (NO DATA) on 2013 F11 525d N47
   ];
   for (const [cmd, field] of pidMap) {
     try {

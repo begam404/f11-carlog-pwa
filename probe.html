@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#0b111b">
-  <title>F11 1분 실차 OBD 프로브 (읽기 전용)</title>
+  <title>F11 1분 실차 OBD 프로브 v2 (읽기 전용)</title>
   <link rel="stylesheet" href="./css/app.css">
 </head>
 <body>
@@ -13,9 +13,9 @@
       <div class="brand">
         <div class="brand-title">
           <span class="m-bars"><span class="b1"></span><span class="b2"></span><span class="b3"></span></span>
-          <span>F11 1분 실차 프로브</span>
+          <span>F11 1분 실차 프로브 v2</span>
         </div>
-        <div class="brand-sub">Vgate iCar Pro 2S · 읽기 전용 안전 스윕 (2E/31/11/14 미송신)</div>
+        <div class="brand-sub">ATFCSM1 Flow Control · ATST64 · ATCRA 비교 · 읽기 전용</div>
       </div>
       <a class="btn sm" href="./index.html">← 차계부</a>
     </div>
@@ -24,65 +24,82 @@
   <main class="app-main" style="padding-bottom:32px">
     <div class="banner warn">
       <div>
-        <strong>안전·MOST2 안내</strong><br>
-        반드시 <strong>정차(P단, 시동 ON 또는 IGN ON)</strong> 상태에서 실행하세요. 이 프로브는 <strong>읽기 전용(`01`/`03`/`07`/`09`/`22`)</strong>만 전송하며 `2C`(동적 번들), `2E`(쓰기), `31`(루틴), `11`(리셋), `14`(DTC 삭제)는 절대 보내지 않습니다.
+        <strong>MOST2-LIVE 충돌 경고</strong><br>
+        <code>EGS(18)</code>·<code>VTG(19)</code>·<code>DDE(12)</code>는 차량 HU_NBT의 <code>MOST2-LIVE</code>와 동일한 테스터 주소(<code>0x6F1</code>)를 공유합니다. 실행 시 MOST2 오버레이가 일시 해제될 수 있으며, 종료 후 <strong>즐겨찾기 8번(또는 재시동)</strong>으로 복구하세요. 쓰기 명령(<code>2C/2E/31/11/14</code>)은 전혀 전송하지 않습니다.
       </div>
     </div>
 
     <div class="card">
       <div class="card-header">
-        <h2 class="card-title">연결 및 실행</h2>
+        <h2 class="card-title">연결 및 v2 옵션</h2>
         <span id="statusBadge" class="badge">대기</span>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label>ELM327 타임아웃 (ATST)</label>
+          <select id="selAtst">
+            <option value="64" selected>ATST64 (~400ms, 권장)</option>
+            <option value="32">ATST32 (~200ms)</option>
+          </select>
+        </div>
+        <div class="field" style="justify-content:flex-end">
+          <label class="check-row" style="margin:0;height:44px">
+            <input type="checkbox" id="chkCraCompare" checked>
+            <span style="font-size:12px">ATCRA 없음 비교</span>
+          </label>
+        </div>
+      </div>
+      <div class="check-row" style="margin-top:4px">
+        <input type="checkbox" id="chkPtCan" checked>
+        <label for="chkPtCan" style="font-size:12px">EGS/VTG/DDE 조회 포함 (MOST2 일시 끊김 주의)</label>
       </div>
       <div class="btn-row">
         <button id="btnConnect" class="btn primary">1. BLE 어댑터 연결</button>
-        <button id="btnRun" class="btn emerald" disabled>2. 1분 스윕 시작</button>
+        <button id="btnRun" class="btn emerald" disabled>2. v2 스윕 시작</button>
       </div>
-      <div class="check-row" style="margin-top:10px;margin-bottom:0">
-        <input type="checkbox" id="chkWhitelist" checked>
-        <label for="chkWhitelist" style="font-size:12px">4단계 화이트리스트 DID 스윕 포함 (KOMBI/EGS/VTG/DDE 16개 읽기 전용)</label>
-      </div>
-      <div id="progressText" class="field-hint" style="margin-top:8px">준비됨.</div>
+      <div id="progressText" class="field-hint" style="margin-top:8px">준비됨. (01 2F 연료레벨은 미지원 확정으로 생략)</div>
     </div>
 
     <div class="card">
       <div class="card-header">
         <h2 class="card-title">핵심 판정 (Go / No-Go)</h2>
       </div>
-      <div class="metric-grid" id="verdictGrid">
-        <div class="metric-cell"><div class="m-label">ATCEA (BMW 확장주소)</div><div class="m-val" id="vAtcea">-</div></div>
-        <div class="metric-cell"><div class="m-label">배터리 전압 (ATRV)</div><div class="m-val" id="vVolt">-</div></div>
-        <div class="metric-cell"><div class="m-label">연료레벨 (01 2F)</div><div class="m-val" id="vFuel">-</div></div>
-        <div class="metric-cell"><div class="m-label">KOMBI D10D (raw)</div><div class="m-val" id="vOdo">-</div></div>
-        <div class="metric-cell"><div class="m-label">EGS DA12 (미션온도)</div><div class="m-val" id="vEgs">-</div></div>
-        <div class="metric-cell"><div class="m-label">VTG 4003 (전륜토크)</div><div class="m-val" id="vVtg">-</div></div>
+      <div class="metric-grid">
+        <div class="metric-cell"><div class="m-label">ATCEA / ATFC</div><div class="m-val" id="vAtcea">-</div></div>
+        <div class="metric-cell"><div class="m-label">배터리 (ATRV)</div><div class="m-val" id="vVolt">-</div></div>
+        <div class="metric-cell"><div class="m-label">KOMBI D10D km</div><div class="m-val" id="vOdo">-</div></div>
+        <div class="metric-cell"><div class="m-label">EGS DA12</div><div class="m-val" id="vEgs">-</div></div>
+        <div class="metric-cell"><div class="m-label">VTG 4003</div><div class="m-val" id="vVtg">-</div></div>
+        <div class="metric-cell"><div class="m-label">DDE 응답/NRC</div><div class="m-val" id="vDde">-</div></div>
       </div>
     </div>
 
     <div class="card">
       <div class="card-header">
-        <h2 class="card-title">결과 다운로드 &amp; 로그</h2>
-        <button id="btnDownload" class="btn sm primary" disabled>JSON 다운로드</button>
+        <h2 class="card-title">로그 &amp; 다운로드</h2>
+        <button id="btnDownload" class="btn sm primary" disabled>v2 JSON 다운로드</button>
       </div>
       <div id="logBox" class="log-box">로그 대기 중...</div>
     </div>
   </main>
 
   <script type="module">
-    import { F11_ECU, F11_PROBE_WHITELIST } from './js/config.js';
+    import { F11_ECU } from './js/config.js';
     import {
       ElmBleClient,
       cleanLines,
       isElmError,
       decodeMode01,
-      decodeSupportedPids,
       decodeDtcFrames,
       decodeVin,
       extractUdsDidPayload,
       decodeKombiOdo,
       decodeEgsOilTemp,
       decodeVtgTorque,
-      bytesToHex
+      bytesToHex,
+      initElm,
+      selectBmwEcu,
+      restoreObdBroadcast
     } from './js/obd.js';
 
     const $ = (id) => document.getElementById(id);
@@ -92,7 +109,7 @@
     function addLog(line) {
       const ts = new Date().toTimeString().slice(0, 8);
       logs.push(`[${ts}] ${line}`);
-      if (logs.length > 400) logs.shift();
+      if (logs.length > 500) logs.shift();
       $('logBox').textContent = logs.join('\n');
       $('logBox').scrollTop = $('logBox').scrollHeight;
     }
@@ -103,12 +120,38 @@
       $('btnRun').disabled = true;
     });
 
+    async function queryDidWithCompare(ecuAddr, ecuName, didHex, compareNoCra) {
+      const hex = ecuAddr.toString(16).padStart(2, '0').toUpperCase();
+      const attempt = async (useCra) => {
+        const sel = await selectBmwEcu(client, ecuAddr, { withFlowControl: true, useCra });
+        if (!sel.ok) return { useCra, ok: false, error: sel.error, raw_lines: [] };
+        await client.sendCommand(`ATST${$('selAtst').value}`, 1200).catch(() => {});
+        const raw = await client.sendCommand(`22${didHex}`, 4000).catch((e) => `ERR:${e.message}`);
+        const parsed = extractUdsDidPayload(raw, didHex, { extendedAddress: true });
+        return {
+          useCra,
+          ok: parsed.ok,
+          nrc: parsed.nrc !== null ? `0x${parsed.nrc.toString(16).toUpperCase()}` : null,
+          data_hex: bytesToHex(parsed.data),
+          raw_lines: cleanLines(raw)
+        };
+      };
+
+      const first = await attempt(true);
+      let second = null;
+      if (!first.ok && !first.nrc && compareNoCra) {
+        addLog(`[CMP] ${ecuName} 22${didHex} ATCRA 없이 재시도...`);
+        second = await attempt(false);
+      }
+      return { ecu: hex, ecu_name: ecuName, did: didHex, with_cra: first, without_cra: second };
+    }
+
     $('btnConnect').addEventListener('click', async () => {
       try {
         $('statusBadge').textContent = '연결 중';
         $('statusBadge').className = 'badge amber';
         const info = await client.connect();
-        $('statusBadge').textContent = `${info.name}`;
+        $('statusBadge').textContent = info.name;
         $('statusBadge').className = 'badge emerald';
         $('btnRun').disabled = false;
       } catch (e) {
@@ -121,138 +164,88 @@
     $('btnRun').addEventListener('click', async () => {
       $('btnRun').disabled = true;
       $('btnDownload').disabled = true;
+      const compareNoCra = $('chkCraCompare').checked;
       report = {
+        version: 'probe-v2',
         started_at: new Date().toISOString(),
+        atst: $('selAtst').value,
         adapter: { name: client.device?.name || '', profile: client.profileName },
         phase1_gate: {},
-        phase2_mode01: { supported_pids: [], values: {}, dtc_stored: [], dtc_pending: [], vin: null },
-        phase3_ecu_ping: {},
-        phase4_did_whitelist: [],
+        phase2_mode01: { skipped: ['012F (F11 N47 미지원 확정)'], values: {}, dtc_stored: [], dtc_pending: [], vin: null },
+        phase3_kombi: {},
+        phase4_ptcan: [],
         finished_at: null
       };
 
       try {
-        // Phase 1: Adapter gate (0~5s)
-        $('progressText').textContent = '1/4 어댑터 초기화 및 ATCEA 게이트 확인...';
-        await client.sendCommand('ATZ', 4000).catch(() => client.sendCommand('ATD', 2000));
-        await client.sendCommand('ATE0', 1500);
-        await client.sendCommand('ATL0', 1500);
-        await client.sendCommand('ATS0', 1500);
-        await client.sendCommand('ATH1', 1500);
-        await client.sendCommand('ATSP6', 2000);
-        const ati = cleanLines(await client.sendCommand('ATI', 1500).catch(() => '')).join(' ');
-        const atrv = cleanLines(await client.sendCommand('ATRV', 1500).catch(() => '')).join(' ');
-        await client.sendCommand('ATSH6F1', 1500);
-        const atceaResp = await client.sendCommand('ATCEA60', 1500);
-        const atceaOk = !isElmError(atceaResp);
-        report.phase1_gate = { ati, atrv, atcea_60: cleanLines(atceaResp).join(' '), atcea_ok: atceaOk };
-        $('vAtcea').textContent = atceaOk ? 'OK ✅' : '미지원 ❌';
-        $('vVolt').textContent = atrv || '-';
-        await client.sendCommand('ATCEA', 1200).catch(() => {});
-        await client.sendCommand('ATCRA', 1200).catch(() => {});
-        await client.sendCommand('ATSH7DF', 1200).catch(() => {});
+        $('progressText').textContent = '1/4 ELM327 초기화 (ATCAF1/ATST64/ATSP6)...';
+        const init = await initElm(client);
+        await client.sendCommand(`ATST${$('selAtst').value}`, 1200).catch(() => {});
+        const selTest = await selectBmwEcu(client, F11_ECU.KOMBI, { withFlowControl: true, useCra: true });
+        report.phase1_gate = { ati: init.version, voltage: init.voltage, atcea_fc_ok: selTest.ok };
+        $('vAtcea').textContent = selTest.ok ? 'OK ✅' : 'FAIL ❌';
+        $('vVolt').textContent = init.voltage ? `${init.voltage} V` : '-';
+        await restoreObdBroadcast(client);
 
-        // Phase 2: Standard OBD-II bitmask + core PIDs (5~20s)
-        $('progressText').textContent = '2/4 표준 OBD-II 비트맵/PID/DTC/VIN 수집...';
-        const sup = [];
-        for (const [cmd, base] of [['0100', 0x00], ['0120', 0x20], ['0140', 0x40]]) {
-          const r = await client.sendCommand(cmd, 2500).catch(() => '');
-          const mask = decodeMode01(cmd.slice(2), r);
-          if (typeof mask === 'number') sup.push(...decodeSupportedPids(mask, base));
+        $('progressText').textContent = '2/4 표준 OBD-II 조회 (01 2F 생략)...';
+        for (const pid of ['05', '0B', '0C', '0F', '33', '3C', '42', '49']) {
+          const r = await client.sendCommand(`01${pid}`, 2500).catch(() => '');
+          report.phase2_mode01.values[`01${pid}`] = { value: decodeMode01(pid, r), raw: cleanLines(r) };
         }
-        report.phase2_mode01.supported_pids = sup;
-
-        for (const pid of ['05', '0B', '0C', '0F', '2F', '33', '3C', '42', '49']) {
-          const r = await client.sendCommand(`01${pid}`, 2000).catch(() => '');
-          const v = decodeMode01(pid, r);
-          report.phase2_mode01.values[`01${pid}`] = { value: v, raw: cleanLines(r) };
-        }
-        const fuelV = report.phase2_mode01.values['012F']?.value;
-        $('vFuel').textContent = fuelV !== null && fuelV !== undefined ? `${fuelV}%` : '미지원';
-
         report.phase2_mode01.dtc_stored = decodeDtcFrames('03', await client.sendCommand('03', 3000).catch(() => ''));
         report.phase2_mode01.dtc_pending = decodeDtcFrames('07', await client.sendCommand('07', 3000).catch(() => ''));
         report.phase2_mode01.vin = decodeVin(await client.sendCommand('0902', 4000).catch(() => ''));
 
-        // Phase 3: ECU handshake (20~35s)
-        if (atceaOk) {
-          $('progressText').textContent = '3/4 KOMBI/EGS/VTG/DDE 핸드셰이크...';
-          for (const [name, addr, did] of [
-            ['KOMBI', F11_ECU.KOMBI, 'D10D'],
-            ['EGS', F11_ECU.EGS, 'DA12'],
-            ['VTG', F11_ECU.VTG, '4003'],
-            ['DDE', F11_ECU.DDE, 'F190']
-          ]) {
-            const hex = addr.toString(16).padStart(2, '0').toUpperCase();
-            await client.sendCommand('ATSH6F1', 1500);
-            await client.sendCommand(`ATCEA${hex}`, 1500);
-            await client.sendCommand(`ATCRA6${hex}`, 1500);
-            const raw = await client.sendCommand(`22${did}`, 3000).catch(() => '');
-            const parsed = extractUdsDidPayload(raw, did, { extendedAddress: true });
-            report.phase3_ecu_ping[name] = {
-              ecu: hex,
-              did,
-              ok: parsed.ok,
-              nrc: parsed.nrc,
-              data_hex: bytesToHex(parsed.data),
-              raw_lines: cleanLines(raw)
-            };
-            if (name === 'KOMBI') {
-              const odo = decodeKombiOdo(raw);
-              $('vOdo').textContent = odo.ok ? (odo.km ? `${odo.km.toLocaleString()}km` : odo.rawHex) : '응답없음';
-            }
-            if (name === 'EGS') {
-              const egs = decodeEgsOilTemp(raw);
-              $('vEgs').textContent = egs.ok ? `${egs.tempC}°C` : (egs.nrc ? `NRC ${egs.nrc.toString(16)}` : '응답없음');
-            }
-            if (name === 'VTG') {
-              const vtg = decodeVtgTorque('4003', raw);
-              $('vVtg').textContent = vtg.ok ? `${vtg.nm} Nm` : (vtg.nrc ? `NRC ${vtg.nrc.toString(16)}` : '응답없음');
-            }
-          }
+        if (selTest.ok) {
+          $('progressText').textContent = '3/4 KOMBI(60) 22 D1 0D 멀티프레임 조회...';
+          const kombiOdo = await queryDidWithCompare(F11_ECU.KOMBI, 'KOMBI', 'D10D', compareNoCra);
+          const bestOdoRaw = (kombiOdo.with_cra.ok ? kombiOdo.with_cra : (kombiOdo.without_cra || kombiOdo.with_cra)).raw_lines.join('\n');
+          const odoParsed = decodeKombiOdo(bestOdoRaw);
+          report.phase3_kombi.d10d = { ...kombiOdo, parsed: odoParsed };
+          $('vOdo').textContent = odoParsed.km ? `${odoParsed.km.toLocaleString()}km` : (odoParsed.rawHex || 'NO DATA');
 
-          // Phase 4: Curated read-only DID whitelist (35~60s)
-          if ($('chkWhitelist').checked) {
-            $('progressText').textContent = '4/4 화이트리스트 읽기 전용 DID 스윕...';
-            let curEcu = null;
-            for (const item of F11_PROBE_WHITELIST) {
-              if (curEcu !== item.ecu) {
-                curEcu = item.ecu;
-                const hex = curEcu.toString(16).padStart(2, '0').toUpperCase();
-                await client.sendCommand('ATSH6F1', 1500);
-                await client.sendCommand(`ATCEA${hex}`, 1500);
-                await client.sendCommand(`ATCRA6${hex}`, 1500);
-              }
-              const raw = await client.sendCommand(`22${item.did}`, 2500).catch((e) => `ERR:${e.message}`);
-              const parsed = extractUdsDidPayload(raw, item.did, { extendedAddress: true });
-              report.phase4_did_whitelist.push({
-                ecu: item.ecu.toString(16).padStart(2, '0').toUpperCase(),
-                ecu_name: item.name,
-                did: item.did,
-                label: item.label,
-                ok: parsed.ok,
-                nrc: parsed.nrc !== null ? `0x${parsed.nrc.toString(16).toUpperCase()}` : null,
-                data_hex: bytesToHex(parsed.data),
-                raw_lines: cleanLines(raw)
-              });
+          await restoreObdBroadcast(client);
+          await client.sendCommand('ATWS', 2500).catch(() => {});
+          await client.sendCommand('ATE0', 1500).catch(() => {});
+          await client.sendCommand('ATL0', 1500).catch(() => {});
+          await client.sendCommand('ATS0', 1500).catch(() => {});
+          await client.sendCommand('ATH1', 1500).catch(() => {});
+          await client.sendCommand('ATCAF1', 1500).catch(() => {});
+          await client.sendCommand(`ATST${$('selAtst').value}`, 1200).catch(() => {});
+          await client.sendCommand('ATSP6', 2000).catch(() => {});
+
+          if ($('chkPtCan').checked) {
+            $('progressText').textContent = '4/4 EGS/VTG/DDE 조회 (Flow Control + ATCRA 비교)...';
+            const egs = await queryDidWithCompare(F11_ECU.EGS, 'EGS', 'DA12', compareNoCra);
+            report.phase4_ptcan.push(egs);
+            const egsParsed = decodeEgsOilTemp((egs.with_cra.ok ? egs.with_cra : (egs.without_cra || egs.with_cra)).raw_lines.join('\n'));
+            $('vEgs').textContent = egsParsed.ok ? `${egsParsed.tempC}°C` : (egs.with_cra.nrc || 'NO DATA');
+
+            const vtg = await queryDidWithCompare(F11_ECU.VTG, 'VTG', '4003', compareNoCra);
+            report.phase4_ptcan.push(vtg);
+            const vtgParsed = decodeVtgTorque('4003', (vtg.with_cra.ok ? vtg.with_cra : (vtg.without_cra || vtg.with_cra)).raw_lines.join('\n'));
+            $('vVtg').textContent = vtgParsed.ok ? `${vtgParsed.nm}Nm` : (vtg.with_cra.nrc || 'NO DATA');
+
+            let ddeHit = 0, ddeNrc = 0;
+            for (const did of ['4034', '44BE', '44BD', '44F8', '4517']) {
+              const res = await queryDidWithCompare(F11_ECU.DDE, 'DDE', did, compareNoCra);
+              report.phase4_ptcan.push(res);
+              const best = res.with_cra.ok ? res.with_cra : (res.without_cra || res.with_cra);
+              if (best.ok) ddeHit++;
+              else if (best.nrc) ddeNrc++;
             }
+            $('vDde').textContent = ddeHit ? `OK ${ddeHit}` : (ddeNrc ? `NRC ${ddeNrc}` : 'NO DATA');
           }
-        } else {
-          $('progressText').textContent = 'ATCEA 미지원: 표준 OBD-II 결과까지만 저장됩니다.';
         }
 
-        // Always restore OBD broadcast mode
-        await client.sendCommand('ATCEA', 1200).catch(() => {});
-        await client.sendCommand('ATCRA', 1200).catch(() => {});
-        await client.sendCommand('ATSH7DF', 1200).catch(() => {});
-
+        await restoreObdBroadcast(client);
         report.finished_at = new Date().toISOString();
-        $('progressText').textContent = '스윕 완료! JSON 다운로드 버튼으로 로그를 저장하세요.';
+        $('progressText').textContent = 'v2 스윕 완료! JSON을 다운로드하세요.';
         $('btnDownload').disabled = false;
-        addLog('=== PROBE COMPLETE ===');
+        addLog('=== PROBE v2 COMPLETE ===');
       } catch (e) {
-        addLog(`PROBE ERROR: ${e.message}`);
-        $('progressText').textContent = `오류 중단: ${e.message}`;
+        addLog(`PROBE ERR: ${e.message}`);
+        $('progressText').textContent = `오류: ${e.message}`;
         $('btnDownload').disabled = Boolean(!report);
       } finally {
         $('btnRun').disabled = !client.connected;
@@ -264,9 +257,8 @@
       const blob = new Blob([JSON.stringify({ ...report, console_logs: logs }, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       a.href = url;
-      a.download = `f11-probe-${stamp}.json`;
+      a.download = `f11-probe-v2-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`;
       a.click();
       URL.revokeObjectURL(url);
     });

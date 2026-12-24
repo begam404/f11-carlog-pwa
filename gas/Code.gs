@@ -39,6 +39,9 @@ var HEADERS = {
     'module_v', 'fuel_level_pct', 'accel_pct', 'egs_oil_c', 'vtg_front_nm',
     'vtg_target_nm', 'engine_oil_c', 'post_ic_c', 'dpf_soot_g', 'dpf_ash_g',
     'dpf_diff_bar', 'dpf_regen_active', 'dpf_dist_since_km', 'dpf_avg_regen_km',
+    'fuel_l', 'range_km', 'battery_soc_pct', 'ambient_temp_c', 'start_clt_c',
+    'warmup_to_75c_s', 'min_batt_v', 'max_clt_c', 'max_eoil_c', 'max_atf_c',
+    'diffp_idle_hpa', 'diffp_load_hpa', 'dpf_regen_interrupted',
     'dtc_stored', 'dtc_pending', 'raw_json', 'memo', 'source'
   ]
 };

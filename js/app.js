@@ -492,7 +492,8 @@ function renderObdResult(scan) {
     ['흡기온', scan.iat_c !== null ? `${scan.iat_c} °C` : '-'],
     ['부스트(게이지)', scan.boost_bar !== null ? `${scan.boost_bar >= 0 ? '+' : ''}${scan.boost_bar} bar` : '-'],
     ['DPF 전단 EGT', scan.egt_pre_dpf_c !== null ? `${scan.egt_pre_dpf_c} °C` : '-'],
-    ['연료레벨 (01 2F)', scan.fuel_level_pct !== null ? `${scan.fuel_level_pct}%` : '-'],
+    ...(scan.fuel_level_pct !== null && scan.fuel_level_pct !== undefined
+      ? [['연료레벨 (01 2F)', `${scan.fuel_level_pct}%`]] : []),
     ['미션오일 (EGS)', scan.egs_oil_c !== null ? `${scan.egs_oil_c} °C` : '-'],
     ['xDrive 전륜 토크', scan.vtg_front_nm !== null ? `${scan.vtg_front_nm} Nm` : '-'],
     ['VIN', scan.vin || '-']
@@ -649,7 +650,7 @@ function openRecordModal(existing = null) {
           </div>
         </div>
         <div id="fuelPreviewBox" class="preview-box">
-          주유량·잔량%·주행거리를 입력하면 예상 보정연비를 표시합니다.
+          F11은 OBD <code>01 2F</code> 미지원 → 잔량% 수동 입력 또는 만땅 체크 기준.
         </div>
       </div>
 
@@ -1460,6 +1461,19 @@ async function saveCurrentObdScan() {
     dpf_regen_active: s.dpf_regen_active === null ? '' : (s.dpf_regen_active ? 'TRUE' : 'FALSE'),
     dpf_dist_since_km: s.dpf_dist_since_km ?? '',
     dpf_avg_regen_km: s.dpf_avg_regen_km ?? '',
+    fuel_l: s.fuel_l ?? '',
+    range_km: s.range_km ?? '',
+    battery_soc_pct: s.battery_soc_pct ?? '',
+    ambient_temp_c: s.ambient_temp_c ?? '',
+    start_clt_c: s.start_clt_c ?? '',
+    warmup_to_75c_s: s.warmup_to_75c_s ?? '',
+    min_batt_v: s.min_batt_v ?? '',
+    max_clt_c: s.max_clt_c ?? '',
+    max_eoil_c: s.max_eoil_c ?? '',
+    max_atf_c: s.max_atf_c ?? '',
+    diffp_idle_hpa: s.diffp_idle_hpa ?? '',
+    diffp_load_hpa: s.diffp_load_hpa ?? '',
+    dpf_regen_interrupted: s.dpf_regen_interrupted ?? '',
     dtc_stored: (s.dtc_stored || []).join(','),
     dtc_pending: (s.dtc_pending || []).join(','),
     raw_json: JSON.stringify(s.raw || {}),
@@ -1582,6 +1596,81 @@ async function boot() {
     $('obdLogBox').textContent = '로그가 비워졌습니다.';
   });
   $('btnSaveObd').addEventListener('click', saveCurrentObdScan);
+  let stagedTrip = null;
+  $('tripJsonFile').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const t = JSON.parse(await file.text());
+      stagedTrip = t;
+      $('tripImportPreview').classList.remove('hidden');
+      $('tripImportPreview').innerHTML =
+        `샘플 <strong>${esc(t.samples ?? 0)}</strong> · 연료 <strong>${esc(t.fuel_l ?? '-')}L</strong> · 주행가능 <strong>${esc(t.range_km ?? '-')}km</strong> · SOC <strong>${esc(t.battery_soc_pct ?? '-')}%</strong><br>` +
+        `외기 <strong>${esc(t.ambient_temp_c ?? '-')}°C</strong> · 시동냉각 <strong>${esc(t.start_clt_c ?? '-')}°C</strong> · 75°C 웜업 <strong>${esc(t.warmup_to_75c_s ?? '-')}초</strong><br>` +
+        `최저전압 <strong>${esc(t.min_batt_v ?? '-')}V</strong> · 차압(I/L) <strong>${esc(t.diffp_idle_hpa ?? '-')}/${esc(t.diffp_load_hpa ?? '-')} hPa</strong> · 재생중단 <strong>${t.dpf_regen_interrupted ? '있음' : '없음'}</strong>`;
+      $('btnSaveTripJson').classList.remove('hidden');
+    } catch (err) {
+      stagedTrip = null;
+      $('tripImportPreview').classList.remove('hidden');
+      $('tripImportPreview').textContent = `JSON 파싱 오류: ${err.message}`;
+      $('btnSaveTripJson').classList.add('hidden');
+    }
+  });
+  $('btnSaveTripJson').addEventListener('click', async () => {
+    if (!stagedTrip) return;
+    const t = stagedTrip;
+    const txId = generateUuid();
+    const row = {
+      scan_id: `trip_${Date.now()}`,
+      tx_id: txId,
+      timestamp: new Date().toISOString(),
+      odometer_km: state.settings.currentOdometerKm,
+      adapter: 'HU_NBT MOST2 + CDS',
+      vin: state.settings.vin || '',
+      rpm: '', coolant_c: '', iat_c: '',
+      boost_bar: t.max_boost_bar ?? '',
+      egt_pre_dpf_c: t.max_egt_c ?? '',
+      battery_v: t.avg_batt_v ?? '',
+      module_v: '', fuel_level_pct: '', accel_pct: '',
+      egs_oil_c: t.max_atf_c ?? '',
+      vtg_front_nm: '', vtg_target_nm: '',
+      engine_oil_c: t.max_eoil_c ?? '',
+      post_ic_c: '',
+      dpf_soot_g: t.dpf_soot_g ?? '',
+      dpf_ash_g: t.dpf_ash_g ?? '',
+      dpf_diff_bar: '',
+      dpf_regen_active: '',
+      dpf_dist_since_km: t.dpf_dist_since_km ?? '',
+      dpf_avg_regen_km: t.dpf_avg_regen_km ?? '',
+      fuel_l: t.fuel_l ?? '',
+      range_km: t.range_km ?? '',
+      battery_soc_pct: t.battery_soc_pct ?? '',
+      ambient_temp_c: t.ambient_temp_c ?? '',
+      start_clt_c: t.start_clt_c ?? '',
+      warmup_to_75c_s: t.warmup_to_75c_s ?? '',
+      min_batt_v: t.min_batt_v ?? '',
+      max_clt_c: t.max_clt_c ?? '',
+      max_eoil_c: t.max_eoil_c ?? '',
+      max_atf_c: t.max_atf_c ?? '',
+      diffp_idle_hpa: t.diffp_idle_hpa ?? '',
+      diffp_load_hpa: t.diffp_load_hpa ?? '',
+      dpf_regen_interrupted: t.dpf_regen_interrupted ? 'TRUE' : 'FALSE',
+      dtc_stored: '', dtc_pending: '',
+      raw_json: JSON.stringify(t),
+      memo: `주행요약 (${t.trip_km ?? 0}km, ${t.trip_min ?? 0}분)`,
+      source: 'nbt_most2_trip'
+    };
+    state.obdScans.push(row);
+    await saveSnapshotPart('obdScans', state.obdScans);
+    const res = await enqueueAction(state.settings, 'append_obd', row, txId, onSyncProgress);
+    state.pendingCount = res.remaining ?? (await listOutbox()).length;
+    stagedTrip = null;
+    $('btnSaveTripJson').classList.add('hidden');
+    $('tripImportPreview').classList.add('hidden');
+    $('tripJsonFile').value = '';
+    renderAll();
+    showToast(res.synced ? '주행요약 1행 시트 저장 완료' : '주행요약 1행 로컬 저장 완료');
+  });
   $('btnApplyObdOdo').addEventListener('click', async () => {
     const km = state.lastScan?.odometer_km;
     if (!km) {

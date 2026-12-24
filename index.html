@@ -192,7 +192,20 @@
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">Vgate iCar Pro 2S 원탭 스캔</h2>
+          <h2 class="card-title">HU_NBT 주행 요약 가져오기 (1행 압축)</h2>
+          <span class="badge sky">충돌 0%</span>
+        </div>
+        <div class="field-hint" style="margin-bottom:8px">
+          차량 HU_NBT <code>/fs/ram3/f11-trip-summary.json</code> (또는 <code>trips/latest-trip.json</code>)을 선택하면 외기온·웜업·조건부 차압·미완성 재생 포함 1행으로 <code>OBD스캔</code> 시트에 저장됩니다.
+        </div>
+        <input type="file" id="tripJsonFile" accept=".json,application/json" style="width:100%;margin-bottom:8px">
+        <div id="tripImportPreview" class="preview-box hidden"></div>
+        <button id="btnSaveTripJson" class="btn emerald full hidden">주행요약 1행 시트 저장</button>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Vgate iCar Pro 2S 원탭 스캔 (정차·보조)</h2>
           <span id="obdConnBadge" class="badge">미연결</span>
         </div>
         <div class="check-row">
