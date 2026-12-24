@@ -70,15 +70,17 @@ svg { display: block; }
   max-width: 720px;
   margin: 0 auto;
 }
-.brand { min-width: 0; }
+.brand { min-width: 0; overflow: hidden; }
 .brand-title {
   display: flex;
   align-items: center;
   gap: 7px;
   font-weight: 800;
-  font-size: 15px;
-  letter-spacing: 0.02em;
+  font-size: 14px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
 }
+.brand-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-bars { display: inline-flex; gap: 2px; align-items: center; height: 13px; }
 .m-bars span { display: block; width: 3px; height: 100%; border-radius: 1px; }
 .m-bars .b1 { background: #64FFDA; }
