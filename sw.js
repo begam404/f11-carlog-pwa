@@ -1,4 +1,4 @@
-const CACHE_NAME = 'f11-carlog-v8';
+const CACHE_NAME = 'f11-carlog-v9';
 const APP_SHELL = [
   './',
   './index.html',
@@ -13,6 +13,9 @@ const APP_SHELL = [
   './js/storage.js',
   './js/api.js',
   './js/obd.js',
+  './js/vendor/jsqr.js',
+  './js/qr-codec.js',
+  './js/qr-scanner.js',
   './js/app.js'
 ];
 

@@ -38,10 +38,17 @@ import {
   saveFullSnapshot,
   saveSnapshotPart,
   listOutbox,
-  clearAllLocalData
+  addOutboxItem,
+  clearAllLocalData,
+  upsertQrTrip,
+  listQrTrips,
+  updateQrTripStatus,
+  getQrTrip
 } from './storage.js';
-import { isGasConfigured, pullAll, flushOutbox, enqueueAction } from './api.js';
+import { isGasConfigured, pullAll, flushOutbox, enqueueAction, retryOutboxItem } from './api.js';
 import { ElmBleClient, runOneTapScan, runSimulatedScan } from './obd.js';
+import { buildObdPayloadFromTrip } from './qr-codec.js';
+import { QrTripCollector, createQrScanner } from './qr-scanner.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -62,6 +69,7 @@ const state = {
   cycleOverrides: {},
   recalls: [],
   obdScans: [],
+  qrTrips: [],
   activeTab: 'fuel',
   activeSubTab: 'periodic',
   selectedCategory: '전체',
@@ -102,8 +110,36 @@ function openModal(title, html) {
 }
 
 function closeModal() {
+  // QR 스캔 모달을 X/백드롭으로 닫을 때도 카메라 스트림(track.stop)을 확실히 정리하고 수신분을 보관한다
+  handleQrSessionOnModalClose_();
   $('modalBackdrop').classList.add('hidden');
   $('modalBody').innerHTML = '';
+}
+
+/** OBD 스캔/QR 주행의 실제 스캔 시각(없으면 ''). new Date("") 를 만들지 않는다. */
+function scanStamp_(s) {
+  if (!s) return '';
+  const raw = (s.scanned_at !== undefined && s.scanned_at !== null && s.scanned_at !== '')
+    ? s.scanned_at
+    : (s.timestamp !== undefined && s.timestamp !== null ? s.timestamp : '');
+  return String(raw || '').trim();
+}
+
+/** 표시용 스캔 시각 — 결측('')은 현재 시각·received_at 으로 덮지 않고 '시각 미기록' 폴백만 보여 준다. */
+function formatScanStamp_(s) {
+  const raw = scanStamp_(s);
+  if (!raw) return '시각 미기록';
+  return raw.replace('T', ' ').slice(0, 16);
+}
+
+function formatTripScannedAt_(trip) {
+  const raw = trip && typeof trip.scanned_at === 'string' ? trip.scanned_at.trim() : '';
+  if (!raw) return '시각 미기록';
+  return raw.replace('T', ' ').slice(0, 16);
+}
+
+function isOnline_() {
+  return typeof navigator === 'undefined' ? true : navigator.onLine !== false;
 }
 
 function showGlobalBanner(msg, type = 'warn') {
@@ -136,10 +172,10 @@ function getEffectiveCycles_() {
 function getLatestObdOdometer_() {
   const rows = (state.obdScans || [])
     .filter((s) => toNumberOrNull(s.odometer_km) > 0)
-    .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+    .sort((a, b) => scanStamp_(b).localeCompare(scanStamp_(a)));
   const top = rows[0];
   if (!top) return null;
-  const ts = String(top.timestamp || '');
+  const ts = scanStamp_(top);
   return { km: Math.round(toNumberOrNull(top.odometer_km)), date: ts.slice(0, 10), timestamp: ts };
 }
 
@@ -169,7 +205,7 @@ function getOdoLatestDate_() {
   }
   for (const s of state.obdScans || []) {
     const km = toNumberOrNull(s.odometer_km);
-    if (km && km > 0) candidates.push({ km, date: String(s.timestamp || '').slice(0, 10) });
+    if (km && km > 0) candidates.push({ km, date: scanStamp_(s).slice(0, 10) });
   }
   candidates.sort((a, b) => (b.km - a.km) || String(b.date).localeCompare(String(a.date)));
   const top = candidates[0];
@@ -620,11 +656,11 @@ function renderNotableLogs() {
     if (!flags.length) continue;
     const top = flags.find((f) => f.level === 'danger') || flags[0];
     items.push({
-      ts: String(s.timestamp || ''),
+      ts: scanStamp_(s),
       level: top.level,
       title: flags.map((f) => f.text).join(' · '),
       label: top.level === 'danger' ? '주의' : '확인',
-      meta: `OBD 스캔 · ${String(s.timestamp || '').replace('T', ' ').slice(0, 16)}${s.odometer_km ? ` · ${formatNumber(s.odometer_km)} km` : ''}`
+      meta: `OBD 스캔 · ${formatScanStamp_(s)}${s.odometer_km ? ` · ${formatNumber(s.odometer_km)} km` : ''}`
     });
   }
   for (const rc of state.recalls || []) {
@@ -656,7 +692,7 @@ function renderNotableLogs() {
 }
 
 function renderObdAnalysisSummary() {
-  const scans = [...(state.obdScans || [])].sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+  const scans = [...(state.obdScans || [])].sort((a, b) => scanStamp_(b).localeCompare(scanStamp_(a)));
   if (!scans.length) {
     $('obdAnalysisMeta').textContent = '0건';
     $('obdAnalysisSummary').innerHTML = '<div class="empty-state">OBD 로그가 쌓이면 자동 분석됩니다.</div>';
@@ -702,8 +738,8 @@ function renderObdAnalysisSummary() {
     const diff = battSeq[0] - battSeq[1];
     trend = `배터리 전압 ${diff >= 0 ? '상승' : '하락'} (${battSeq[1].toFixed(1)} → ${battSeq[0].toFixed(1)} V)`;
   }
-  const latest = String(scans[0].timestamp || '');
-  $('obdAnalysisMeta').textContent = `최근 ${latest.slice(5, 10).replace('-', '.')} · ${scans.length}건`;
+  const latest = scanStamp_(scans[0]);
+  $('obdAnalysisMeta').textContent = `최근 ${latest ? latest.slice(5, 10).replace('-', '.') : '시각 미기록'} · ${scans.length}건`;
   $('obdAnalysisSummary').innerHTML = `
     <div class="analysis-grid">
       ${cells.map(([l, v, cls]) => `
@@ -738,11 +774,11 @@ function renderRecentLogs() {
     if (s.coolant_c !== '' && s.coolant_c !== null && s.coolant_c !== undefined) parts.push(`${s.coolant_c} °C`);
     else if (s.max_clt_c !== '' && s.max_clt_c !== null && s.max_clt_c !== undefined) parts.push(`최고 ${s.max_clt_c} °C`);
     items.push({
-      ts: String(s.timestamp || ''),
+      ts: scanStamp_(s),
       kind: 'obd',
       title: flags.length ? `OBD 스캔 · ${flags.map((f) => f.text).join(', ')}` : 'OBD 스캔',
       badge: s.source === 'nbt_most2_trip' ? '주행요약' : 'OBD',
-      meta: [String(s.timestamp || '').replace('T', ' ').slice(0, 16), ...parts].join(' · ')
+      meta: [formatScanStamp_(s), ...parts].join(' · ')
     });
   }
   items.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
@@ -872,7 +908,7 @@ function renderObdResult(scan) {
 function renderTabObd() {
   renderObdResult(state.lastScan);
   $('obdHistoryCount').textContent = `${state.obdScans.length}건`;
-  const list = [...state.obdScans].sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+  const list = [...state.obdScans].sort((a, b) => scanStamp_(b).localeCompare(scanStamp_(a)));
   $('obdHistoryList').innerHTML = list.length
     ? list.slice(0, 20).map((s) => {
       const flags = scanFlags_(s);
@@ -885,7 +921,7 @@ function renderTabObd() {
       return `
         <div class="record-item">
           <div class="record-top">
-            <div class="record-title num">${esc(String(s.timestamp || '').replace('T', ' ').slice(0, 16))}</div>
+            <div class="record-title num">${esc(formatScanStamp_(s))}</div>
             <div style="display:flex;gap:4px">
               <span class="badge ${isTrip ? 'sky' : 'slate'}">${isTrip ? '주행요약' : 'OBD'}</span>
               <span class="badge ${flags.length ? (flags[0].level === 'danger' ? 'rose' : 'amber') : 'emerald'}">${flags.length ? '확인' : '정상'}</span>
@@ -896,6 +932,533 @@ function renderTabObd() {
       `;
     }).join('')
     : '<div class="empty-state">저장된 OBD 스캔 이력이 없습니다.</div>';
+  renderQrInbox();
+}
+
+// --- iDrive QR 주행요약 회수 (F11QR v1) ---
+
+const QR_STATUS_BADGE = { RECEIVED: 'slate', QUEUED: 'amber', UPLOADED: 'emerald', DUPLICATE: 'violet', FAILED: 'rose' };
+let qrSession = null;
+
+function flushOutboxTracked_(options = {}) {
+  return flushOutbox(state.settings, onSyncProgress, { onItemResult: onOutboxItemResult_, ...options });
+}
+
+function enqueueTracked_(action, payload, txId, onProgress = onSyncProgress) {
+  return enqueueAction(state.settings, action, payload, txId, onProgress, { onItemResult: onOutboxItemResult_ });
+}
+
+/** QR 복원 trip -> 로컬 OBD 이력용 행. odometer_km 는 null 유지, scanned_at "" 은 그대로 두고 표시만 '시각 미기록'. */
+function tripToLocalObdRow_(trip, fallbackIdx = 0) {
+  const p = buildObdPayloadFromTrip(trip);
+  return {
+    scan_id: `trip_qr_${Date.now()}_${fallbackIdx}`,
+    tx_id: p.tx_id,
+    timestamp: p.scanned_at || '',
+    scanned_at: p.scanned_at || '',
+    odometer_km: null,
+    adapter: p.adapter,
+    vin: '',
+    rpm: '',
+    coolant_c: p.coolant_c ?? '',
+    iat_c: p.intake_c ?? '',
+    boost_bar: p.boost_bar ?? '',
+    egt_pre_dpf_c: p.max_egt_c ?? '',
+    battery_v: p.battery_v ?? '',
+    module_v: '',
+    fuel_level_pct: p.fuel_pct ?? '',
+    accel_pct: '',
+    egs_oil_c: p.atf_c ?? '',
+    vtg_front_nm: '',
+    vtg_target_nm: '',
+    engine_oil_c: p.oil_c ?? '',
+    post_ic_c: '',
+    dpf_soot_g: p.dpf_soot_g ?? '',
+    dpf_ash_g: p.dpf_ash_g ?? '',
+    dpf_diff_bar: '',
+    dpf_regen_active: '',
+    dpf_dist_since_km: p.dpf_dist_since_km ?? '',
+    dpf_avg_regen_km: p.dpf_avg_regen_km ?? '',
+    fuel_l: p.fuel_l ?? '',
+    range_km: p.range_km ?? '',
+    battery_soc_pct: p.battery_soc_pct ?? '',
+    ambient_temp_c: p.ambient_temp_c ?? '',
+    start_clt_c: p.start_clt_c ?? '',
+    warmup_to_75c_s: p.warmup_to_75c_s ?? '',
+    min_batt_v: p.min_batt_v ?? '',
+    max_clt_c: p.max_clt_c ?? '',
+    max_eoil_c: p.max_eoil_c ?? '',
+    max_atf_c: p.max_atf_c ?? '',
+    diffp_idle_hpa: p.diffp_idle_hpa ?? '',
+    diffp_load_hpa: p.diffp_load_hpa ?? '',
+    // QR 복원 trip 은 flags bit1 이 항상 0/1 — 결측(null)만 '' 로 둔다
+    dpf_regen_interrupted: p.dpf_regen_interrupted === null || p.dpf_regen_interrupted === undefined
+      ? '' : (p.dpf_regen_interrupted ? 'TRUE' : 'FALSE'),
+    dtc_stored: '',
+    dtc_pending: '',
+    raw_json: p.raw_json,
+    memo: p.memo,
+    source: p.source
+  };
+}
+
+function buildOutboxItemForTrip_(trip) {
+  const payload = buildObdPayloadFromTrip(trip);
+  return {
+    tx_id: trip.tx_id,
+    action: 'append_obd',
+    payload: { ...payload, tx_id: trip.tx_id },
+    created_at: new Date().toISOString(),
+    retries: 0,
+    last_error: ''
+  };
+}
+
+async function addQrTripToLocalObdScans_(trip, txId) {
+  if (!trip || !txId) return;
+  if ((state.obdScans || []).some((s) => String(s.tx_id || '') === txId)) return;
+  try {
+    state.obdScans.push(tripToLocalObdRow_(trip, state.obdScans.length));
+    await saveSnapshotPart('obdScans', state.obdScans);
+  } catch { /* 표시용 로컬 행 생성 실패는 무시 */ }
+}
+
+/** flushOutbox 항목별 결과 → qr_trips 상태 반영 (UPLOADED / DUPLICATE / FAILED / QUEUED) */
+async function onOutboxItemResult_(info) {
+  if (!info || info.action !== 'append_obd') return;
+  const txId = info.tx_id;
+  const existing = await getQrTrip(txId);
+  if (!existing) return;
+  if (info.ok) {
+    const status = info.deduped ? 'DUPLICATE' : 'UPLOADED';
+    await updateQrTripStatus(txId, status, { last_error: '' });
+    await addQrTripToLocalObdScans_(existing.payload, txId);
+  } else if (info.fatal) {
+    await updateQrTripStatus(txId, 'FAILED', {
+      last_error: (info.error && info.error.message) || '전송 실패',
+      retries: info.retries ?? ((existing.retries || 0) + 1)
+    });
+  } else {
+    await updateQrTripStatus(txId, 'QUEUED', {
+      last_error: (info.error && info.error.message) || '네트워크 오류',
+      retries: info.retries ?? ((existing.retries || 0) + 1)
+    });
+  }
+  state.qrTrips = await listQrTrips();
+  renderAll();
+}
+
+function qrStatusBadge_(status) {
+  const s = String(status || 'RECEIVED');
+  return `<span class="badge ${QR_STATUS_BADGE[s] || 'slate'}">${esc(s)}</span>`;
+}
+
+function qrTripMetaParts_(trip) {
+  const t = trip || {};
+  const parts = [];
+  const tkm = toNumberOrNull(t.trip_km);
+  const tmin = toNumberOrNull(t.trip_min);
+  const cons = toNumberOrNull(t.avg_cons_l100);
+  const fuelL = toNumberOrNull(t.fuel_l);
+  const egt = toNumberOrNull(t.max_egt_c);
+  if (tkm !== null) parts.push(`${formatNumber(tkm)} km`);
+  if (tmin !== null) parts.push(`${tmin}분`);
+  if (cons !== null) parts.push(`${cons.toFixed(1)} L/100km`);
+  if (fuelL !== null) parts.push(`연료 ${fuelL}L`);
+  if (egt !== null) parts.push(`EGT ${egt}°C`);
+  return parts;
+}
+
+function renderQrInbox() {
+  const listEl = $('qrInboxList');
+  const metaEl = $('qrInboxMeta');
+  const retryBtn = $('btnQrRetryAll');
+  if (!listEl || !metaEl) return;
+  const list = [...(state.qrTrips || [])].sort((a, b) =>
+    String(b.received_at || '').localeCompare(String(a.received_at || '')) || String(a.tx_id || '').localeCompare(String(b.tx_id || '')));
+  metaEl.textContent = `${list.length}건`;
+  if (!list.length) {
+    listEl.innerHTML = '<div class="empty-state">QR로 회수한 주행요약이 없습니다.</div>';
+    if (retryBtn) retryBtn.classList.add('hidden');
+    return;
+  }
+  listEl.innerHTML = list.map((rec) => {
+    const t = rec.payload || {};
+    const timeTxt = formatTripScannedAt_(t);
+    const metaLine = [`batch ${rec.batch_id ?? '-'}`, ...qrTripMetaParts_(t)].join(' · ');
+    const retryable = rec.status === 'FAILED' || rec.status === 'QUEUED' || rec.status === 'RECEIVED';
+    return `
+      <div class="record-item">
+        <div class="record-top">
+          <div class="record-title num">${esc(timeTxt)}</div>
+          <div class="qr-badge-row">
+            ${qrStatusBadge_(rec.status)}
+            ${retryable ? `<button class="btn sm" data-qr-retry="${esc(rec.tx_id)}">재전송</button>` : ''}
+          </div>
+        </div>
+        <div class="record-meta">${esc(metaLine)}</div>
+        <div class="record-meta"><span class="qr-txid">${esc(rec.tx_id)}</span>${rec.retries ? ` · 시도 ${rec.retries}회` : ''}</div>
+        ${rec.last_error ? `<div class="record-meta qr-err">${esc(rec.last_error)}</div>` : ''}
+      </div>
+    `;
+  }).join('');
+  const pendingCount = list.filter((r) => r.status === 'FAILED' || r.status === 'QUEUED' || r.status === 'RECEIVED').length;
+  if (retryBtn) {
+    retryBtn.classList.toggle('hidden', pendingCount === 0);
+    retryBtn.textContent = `실패·대기 ${pendingCount}건 재전송`;
+  }
+  listEl.querySelectorAll('[data-qr-retry]').forEach((btn) => {
+    btn.addEventListener('click', () => retryQrTrip_(btn.dataset.qrRetry));
+  });
+}
+
+/** QR 로 수신한 주행들을 qr_trips + outbox 에 접수하고 (설정·온라인이면) 즉시 업로드한다. */
+async function processQrCollectedTrips_(collector) {
+  const trips = collector.trips || [];
+  const result = { total: trips.length, added: 0, duplicates: 0, uploaded: 0, deduped: 0, queued: 0, failed: 0, errors: [] };
+  if (!trips.length) return result;
+  const existingQr = new Map((await listQrTrips()).map((r) => [r.tx_id, r]));
+  const existingScanTx = new Set((state.obdScans || []).map((s) => String(s.tx_id || '')).filter(Boolean));
+  const receivedAt = new Date().toISOString();
+  const toQueue = [];
+
+  for (const trip of trips) {
+    const txId = trip.tx_id;
+    const batchId = collector.getBatchIdForTrip(txId) ?? collector.batchId ?? 0;
+    try {
+      if (existingQr.has(txId)) {
+        // 이미 회수함에 있는 tx_id — 중복 표시만 하고 불필요한 재전송을 하지 않는다
+        result.duplicates++;
+        continue;
+      }
+      if (existingScanTx.has(txId)) {
+        await upsertQrTrip({ tx_id: txId, batch_id: batchId, received_at: receivedAt, status: 'DUPLICATE', last_error: '', retries: 0, payload: trip });
+        existingQr.set(txId, { tx_id: txId });
+        result.duplicates++;
+        continue;
+      }
+      // 1) 수신 즉시 RECEIVED 로 보관 → 2) outbox 접수 후 QUEUED → 3) flush 결과로 UPLOADED/DUPLICATE/FAILED
+      await upsertQrTrip({ tx_id: txId, batch_id: batchId, received_at: receivedAt, status: 'RECEIVED', last_error: '', retries: 0, payload: trip });
+      await addOutboxItem(buildOutboxItemForTrip_(trip));
+      await updateQrTripStatus(txId, 'QUEUED', { last_error: '' });
+      toQueue.push(txId);
+      result.added++;
+    } catch (err) {
+      result.errors.push(`${txId}: ${err.message || err}`);
+      await upsertQrTrip({ tx_id: txId, batch_id: batchId, received_at: receivedAt, status: 'FAILED', last_error: err.message || 'payload 생성 실패', retries: 0, payload: trip }).catch(() => {});
+    }
+  }
+
+  state.qrTrips = await listQrTrips();
+  if (toQueue.length > 0 && isGasConfigured(state.settings) && isOnline_()) {
+    await flushOutboxTracked_({ onlyTxIds: toQueue });
+  }
+  state.pendingCount = (await listOutbox()).length;
+  updateSyncPill();
+  state.qrTrips = await listQrTrips();
+  const byId = new Map(state.qrTrips.map((r) => [r.tx_id, r]));
+  for (const id of toQueue) {
+    const st = byId.get(id)?.status;
+    if (st === 'UPLOADED') result.uploaded++;
+    else if (st === 'DUPLICATE') result.deduped++;
+    else if (st === 'FAILED') result.failed++;
+    else result.queued++;
+  }
+  renderAll();
+  return result;
+}
+
+async function retryQrTrip_(txId) {
+  if (!isGasConfigured(state.settings)) {
+    showToast('먼저 설정에서 시트 연동을 입력하세요.');
+    openSettingsModal();
+    return;
+  }
+  if (!isOnline_()) {
+    showToast('오프라인 상태입니다. 연결되면 자동 재시도됩니다.');
+    return;
+  }
+  const rec = await getQrTrip(txId);
+  if (!rec) return;
+  const outbox = await listOutbox();
+  if (!outbox.some((o) => o.tx_id === txId)) {
+    try { await addOutboxItem(buildOutboxItemForTrip_(rec.payload)); }
+    catch (err) { showToast(`재전송 준비 실패: ${err.message}`); return; }
+  }
+  try {
+    const res = await retryOutboxItem(state.settings, txId, { onProgress: onSyncProgress, onItemResult: onOutboxItemResult_ });
+    state.pendingCount = (await listOutbox()).length;
+    state.qrTrips = await listQrTrips();
+    updateSyncPill();
+    renderAll();
+    if (res.ok) showToast(res.deduped ? '이미 시트에 있는 주행입니다 (DUPLICATE)' : '시트 업로드 완료 (UPLOADED)');
+    else showToast(`재전송 실패: ${(res.error && res.error.message) || '오류'}`);
+  } catch (err) {
+    showToast(`재전송 실패: ${err.message}`);
+    state.qrTrips = await listQrTrips();
+    renderAll();
+  }
+}
+
+async function retryQrPendingTrips_() {
+  const targets = (state.qrTrips || []).filter((r) => r.status === 'FAILED' || r.status === 'QUEUED' || r.status === 'RECEIVED');
+  if (!targets.length) { showToast('재전송할 건이 없습니다.'); return; }
+  if (!isGasConfigured(state.settings)) {
+    showToast('먼저 설정에서 시트 연동을 입력하세요.');
+    openSettingsModal();
+    return;
+  }
+  const outbox = await listOutbox();
+  const have = new Set(outbox.map((o) => o.tx_id));
+  for (const rec of targets) {
+    if (!have.has(rec.tx_id)) await addOutboxItem(buildOutboxItemForTrip_(rec.payload));
+    if (rec.status === 'FAILED') await updateQrTripStatus(rec.tx_id, 'QUEUED', { last_error: rec.last_error || '' });
+  }
+  state.qrTrips = await listQrTrips();
+  if (!isOnline_()) {
+    showToast('오프라인 상태입니다. 연결되면 자동 재시도됩니다.');
+    renderAll();
+    return;
+  }
+  const res = await flushOutboxTracked_({ includeFailed: true, onlyTxIds: targets.map((t) => t.tx_id) });
+  state.pendingCount = (await listOutbox()).length;
+  state.qrTrips = await listQrTrips();
+  updateSyncPill();
+  renderAll();
+  showToast(res.failed > 0
+    ? `재전송 실패 ${res.failed}건`
+    : `재전송 완료 (UPLOADED ${res.uploaded} · DUPLICATE ${res.deduped})`);
+}
+
+function qrCamErrorMessage_(err) {
+  const code = err && err.code;
+  const name = err && err.name;
+  if (code === 'UNSUPPORTED') return '카메라는 HTTPS(또는 localhost) + getUserMedia 지원 브라우저에서만 동작합니다. 아래 QR 텍스트 붙여넣기를 사용하세요.';
+  if (name === 'NotAllowedError' || name === 'SecurityError') return '카메라 권한이 거부되었습니다. 주소창의 카메라 권한을 허용하거나 아래 QR 텍스트 붙여넣기를 사용하세요.';
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return '후면 카메라를 찾을 수 없습니다.';
+  if (name === 'NotReadableError' || name === 'TrackStartError') return '카메라가 다른 앱에서 사용 중입니다.';
+  if (code === 'TRACK_ENDED') return '카메라 스트림이 종료되었습니다.';
+  if (code === 'VIDEO_TIMEOUT') return '카메라 영상 초기화 시간이 초과되었습니다.';
+  return `카메라 시작 실패: ${(err && err.message) || err}`;
+}
+
+function stopQrCamera_(session = qrSession) {
+  if (!session) return;
+  try { session.scanner?.stop?.(); } catch { /* noop */ }
+  session.scanner = null;
+}
+
+/** 모달 닫기/페이지 이탈 시: 카메라 정지 후 이미 수신한 독립 페이지 주행이 있으면 유실 없이 접수한다. */
+function handleQrSessionOnModalClose_() {
+  const session = qrSession;
+  if (!session) return;
+  stopQrCamera_(session);
+  qrSession = null;
+  if (session.processed) return;
+  session.processed = true;
+  if (session.collector && session.collector.totalTrips > 0) {
+    processQrCollectedTrips_(session.collector).then((result) => {
+      showToast(result.added > 0 ? `QR 주행요약 ${result.added}건 접수·저장됨` : (result.duplicates ? 'QR 주행요약 중복만 수신됨' : '수신된 주행 없음'));
+    }).catch(() => {});
+  }
+}
+
+function renderQrScanSnapshot_(snap) {
+  const pct = snap.totalPages ? Math.round((snap.receivedCount / snap.totalPages) * 100) : 0;
+  const bar = $('qrProgressBar');
+  if (bar) bar.style.width = `${pct}%`;
+  const pctEl = $('qrScanPercent');
+  if (pctEl) pctEl.textContent = `${pct}%`;
+  const st = $('qrScanStatus');
+  if (st) {
+    st.textContent = snap.totalPages === 0
+      ? 'iDrive 화면의 주행요약 QR을 비춰 주세요'
+      : (snap.complete ? '전체 페이지 수신 완료' : `페이지 수신 중 (${snap.receivedCount}/${snap.totalPages})`);
+  }
+  const meta = $('qrScanMeta');
+  if (meta) {
+    const miss = snap.missingPages && snap.missingPages.length ? ` · 누락 ${snap.missingPages.map((i) => i + 1).join(', ')}` : '';
+    meta.textContent = `수신 ${snap.receivedCount}/${snap.totalPages || '?'} 페이지 · 주행 ${snap.totalTrips}건${miss}`;
+  }
+  const list = $('qrReceivedList');
+  if (list) {
+    const trips = snap.trips.slice(-6).reverse();
+    list.innerHTML = trips.length ? trips.map((t) => {
+      const parts = qrTripMetaParts_(t);
+      return `<div class="qr-result-row"><span class="num">${esc(formatTripScannedAt_(t))}</span><span class="muted">${esc(parts.join(' · ') || t.tx_id)}</span></div>`;
+    }).join('') : '<div class="qr-received-empty">수신된 주행 없음</div>';
+  }
+}
+
+function handleQrDetectedText_(text) {
+  const session = qrSession;
+  if (!session || session.processed) return;
+  const errEl = $('qrCamError');
+  let res = null;
+  let lastErr = null;
+  // Base45 알파벳에는 공백(' ')이 실제 문자로 들어가므로 원문을 먼저 시도한다.
+  // (줄바꿈·앞뒤 공백이 섞여 들어온 경우에만 대체 후보를 순서대로 재시도)
+  const candidates = [text];
+  if (typeof text === 'string') {
+    const noNewline = text.replace(/[\r\n]+/g, '');
+    if (noNewline !== text) candidates.push(noNewline);
+    const trimmed = noNewline.replace(/^[ \t]+|[ \t]+$/g, '');
+    if (trimmed && !candidates.includes(trimmed)) candidates.push(trimmed);
+  }
+  for (const cand of candidates) {
+    try { res = session.collector.addPage(cand); lastErr = null; break; }
+    catch (err) { lastErr = err; }
+  }
+  if (!res) {
+    if (errEl) {
+      errEl.textContent = `QR 무시됨: ${(lastErr && lastErr.message) || lastErr}`;
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+  if (res.accepted) {
+    if (typeof navigator !== 'undefined' && navigator.vibrate) { try { navigator.vibrate(30); } catch { /* noop */ } }
+    if (errEl) errEl.classList.add('hidden');
+  } else if (res.duplicate) {
+    if (errEl) {
+      errEl.textContent = res.conflict ? '중복 페이지 수신 (내용 불일치)' : '이미 수신한 페이지입니다';
+      errEl.classList.remove('hidden');
+    }
+  }
+}
+
+async function finishQrScan_({ manual = true } = {}) {
+  const session = qrSession;
+  if (!session || session.processed) return;
+  session.processed = true;
+  stopQrCamera_(session);
+  const snap = session.collector.snapshot();
+  qrSession = null;
+  if (snap.totalTrips > 0 && typeof navigator !== 'undefined' && navigator.vibrate) { try { navigator.vibrate(80); } catch { /* noop */ } }
+  closeModal();
+  if (!snap.totalTrips) {
+    showToast('수신된 QR 주행요약이 없습니다.');
+    return;
+  }
+  const result = await processQrCollectedTrips_(session.collector);
+  openQrResultModal_(snap, result, { manual });
+}
+
+function openQrResultModal_(snap, result, { manual } = {}) {
+  const miss = snap.missingPages && snap.missingPages.length
+    ? `누락 페이지: ${snap.missingPages.map((i) => i + 1).join(', ')}`
+    : '전체 페이지 수신';
+  const tripsHtml = (snap.trips || []).slice(0, 20).map((t) => {
+    const parts = qrTripMetaParts_(t);
+    return `<div class="qr-result-row"><span class="num">${esc(formatTripScannedAt_(t))}</span><span class="muted">${esc(parts.join(' · ') || t.tx_id)}</span></div>`;
+  }).join('');
+  const errHtml = result.errors && result.errors.length
+    ? `<div class="banner danger" style="margin-top:8px;display:block">${result.errors.map((e) => esc(e)).join('<br>')}</div>` : '';
+  openModal('iDrive QR 수신 결과', `
+    <div class="preview-box">
+      페이지 <strong>${snap.receivedCount}/${snap.totalPages}</strong> · ${esc(miss)}<br>
+      주행 <strong>${snap.totalTrips}건</strong> 수신 · 신규 <strong>${result.added}건</strong> · 중복 제외 <strong>${result.duplicates}건</strong><br>
+      전송 상태 · UPLOADED <strong>${result.uploaded}</strong> · DUPLICATE <strong>${result.deduped}</strong> · QUEUED <strong>${result.queued}</strong> · FAILED <strong>${result.failed}</strong>
+    </div>
+    ${tripsHtml ? `<div class="qr-result-list">${tripsHtml}</div>` : ''}
+    ${errHtml}
+    <div class="field-hint" style="margin:8px 0 12px">시각이 비어 있는 주행(nbt_boot_*)은 scanned_at 을 빈 값 그대로 보존하며 표시만 ‘시각 미기록’으로 처리합니다. 주행거리(odometer_km)는 null 유지됩니다.</div>
+    <button type="button" id="btnQrResultOk" class="btn primary full">확인</button>
+  `);
+  const ok = $('btnQrResultOk');
+  if (ok) ok.addEventListener('click', () => closeModal());
+  if (result.queued > 0 || result.failed > 0) showToast('대기·실패 건은 QR 회수함에서 재전송할 수 있습니다.', 3200);
+}
+
+function openQrScanModal() {
+  if (qrSession) {
+    // 이전 세션 정리 (수신분은 유실 없이 접수)
+    const prev = qrSession;
+    stopQrCamera_(prev);
+    qrSession = null;
+    if (!prev.processed && prev.collector.totalTrips > 0) {
+      prev.processed = true;
+      processQrCollectedTrips_(prev.collector).catch(() => {});
+    }
+  }
+  // 보안: location.hash(#qr=) 등 URL 주입 경로는 읽지 않는다 — 카메라 프레임/직접 붙여넣기만 허용
+  const collector = new QrTripCollector({
+    onUpdate: (snap) => {
+      renderQrScanSnapshot_(snap);
+      if (snap.complete && qrSession && !qrSession.processed) finishQrScan_({ manual: false });
+    }
+  });
+  const session = { collector, scanner: null, processed: false };
+  qrSession = session;
+
+  openModal('iDrive QR 스캔', `
+    <div class="qr-cam-wrap">
+      <video id="qrVideo" class="qr-video" playsinline muted autoplay></video>
+    </div>
+    <div id="qrCamError" class="banner danger hidden" style="margin-bottom:10px"></div>
+    <div class="qr-status-box">
+      <div class="qr-status-top">
+        <span id="qrScanStatus">카메라 준비 중…</span>
+        <span id="qrScanPercent" class="num">0%</span>
+      </div>
+      <div class="progress"><div id="qrProgressBar" class="progress-fill info" style="width:0%"></div></div>
+      <div class="qr-status-meta" id="qrScanMeta">수신 0/? 페이지 · 주행 0건</div>
+    </div>
+    <div id="qrReceivedList" class="qr-result-list"></div>
+    <div class="btn-row" style="margin-top:10px">
+      <button type="button" id="btnQrManualEnd" class="btn amber">수동 종료</button>
+      <button type="button" id="btnQrStopCam" class="btn">카메라 끄기</button>
+    </div>
+    <hr class="divider">
+    <div class="field">
+      <label>QR 텍스트 직접 붙여넣기 (보조 입력)</label>
+      <div class="qr-paste-row">
+        <input type="text" id="qrPasteInput" class="search-input" placeholder="F11:1:…" autocomplete="off" spellcheck="false">
+        <button type="button" id="btnQrPasteApply" class="btn sm">수신</button>
+      </div>
+      <div class="field-hint">카메라를 쓸 수 없을 때 QR 문자열을 직접 붙여넣어 같은 디코더·검증 경로로 수신합니다.</div>
+    </div>
+  `);
+
+  $('btnQrManualEnd').addEventListener('click', () => finishQrScan_({ manual: true }));
+  $('btnQrStopCam').addEventListener('click', () => {
+    stopQrCamera_(session);
+    const st = $('qrScanStatus');
+    if (st) st.textContent = '카메라 꺼짐 · QR 텍스트 붙여넣기로 계속 수신 가능';
+  });
+  const pasteApply = () => {
+    const input = $('qrPasteInput');
+    const val = input?.value || '';
+    if (!val.trim()) return;
+    handleQrDetectedText_(val);
+    input.value = '';
+  };
+  $('btnQrPasteApply').addEventListener('click', pasteApply);
+  $('qrPasteInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); pasteApply(); }
+  });
+
+  renderQrScanSnapshot_(collector.snapshot());
+
+  session.scanner = createQrScanner({
+    video: $('qrVideo'),
+    onDetect: (text) => handleQrDetectedText_(text),
+    onError: (err) => {
+      const box = $('qrCamError');
+      if (box) { box.textContent = qrCamErrorMessage_(err); box.classList.remove('hidden'); }
+    }
+  });
+  session.scanner.start().then(() => {
+    if (qrSession === session && session.collector.totalPages === 0) {
+      const st = $('qrScanStatus');
+      if (st) st.textContent = 'iDrive 화면의 주행요약 QR을 비춰 주세요';
+    }
+  }).catch((err) => {
+    const box = $('qrCamError');
+    if (box) { box.textContent = qrCamErrorMessage_(err); box.classList.remove('hidden'); }
+    const st = $('qrScanStatus');
+    if (st) st.textContent = '카메라 사용 불가 · QR 텍스트 붙여넣기 사용';
+  });
 }
 
 function renderAll() {
@@ -1084,7 +1647,7 @@ function openRecordModal(existing = null) {
       existing.deleted_at = now;
       existing.updated_at = now;
       await saveSnapshotPart('records', state.records);
-      await enqueueAction(state.settings, 'delete_record', { id: existing.id, deleted_at: now }, generateUuid(), onSyncProgress);
+      await enqueueTracked_('delete_record', { id: existing.id, deleted_at: now }, generateUuid(), onSyncProgress);
       state.pendingCount = (await listOutbox()).length;
       closeModal();
       renderAll();
@@ -1137,8 +1700,7 @@ function openRecordModal(existing = null) {
     }
 
     await saveSnapshotPart('records', state.records);
-    const syncRes = await enqueueAction(
-      state.settings,
+    const syncRes = await enqueueTracked_(
       isEdit ? 'update_record' : 'append_record',
       payload,
       txId,
@@ -1230,8 +1792,7 @@ function openCheckModal(cycleItem) {
 
     await saveSnapshotPart('records', state.records);
     await saveSnapshotPart('cycles', state.cycles);
-    const syncRes = await enqueueAction(
-      state.settings,
+    const syncRes = await enqueueTracked_(
       'check_maintenance',
       { record: rec, part_code: cycleItem.part_code, last_date: date, last_km: rec.odometer_km },
       txId,
@@ -1354,7 +1915,7 @@ function openCycleModal(existing = null) {
     if (idx >= 0) state.cycles[idx] = obj;
     else state.cycles.push(obj);
     await saveSnapshotPart('cycles', state.cycles);
-    await enqueueAction(state.settings, 'upsert_cycle', obj, generateUuid(), onSyncProgress);
+    await enqueueTracked_('upsert_cycle', obj, generateUuid(), onSyncProgress);
     state.pendingCount = (await listOutbox()).length;
     closeModal();
     renderAll();
@@ -1426,7 +1987,7 @@ function openRecallModal(existing = null) {
     if (idx >= 0) state.recalls[idx] = obj;
     else state.recalls.push(obj);
     await saveSnapshotPart('recalls', state.recalls);
-    await enqueueAction(state.settings, 'update_recall', obj, generateUuid(), onSyncProgress);
+    await enqueueTracked_('update_recall', obj, generateUuid(), onSyncProgress);
     state.pendingCount = (await listOutbox()).length;
     closeModal();
     renderAll();
@@ -1467,8 +2028,8 @@ async function completeRecall(rc) {
   state.records.push(rec);
   await saveSnapshotPart('recalls', state.recalls);
   await saveSnapshotPart('records', state.records);
-  await enqueueAction(state.settings, 'update_recall', rc, generateUuid(), onSyncProgress);
-  await enqueueAction(state.settings, 'append_record', rec, txId, onSyncProgress);
+  await enqueueTracked_('update_recall', rc, generateUuid(), onSyncProgress);
+  await enqueueTracked_('append_record', rec, txId, onSyncProgress);
   state.pendingCount = (await listOutbox()).length;
   renderAll();
   showToast('리콜 완료 (0원 기록 추가)');
@@ -1619,7 +2180,7 @@ function openSettingsModal() {
     try {
       state.syncStatus = 'syncing';
       updateSyncPill();
-      await flushOutbox(state.settings, onSyncProgress);
+      await flushOutboxTracked_();
       const snap = await pullAll(state.settings);
       state.records = snap.records;
       state.cycles = snap.cycles.length ? snap.cycles : state.cycles;
@@ -1696,7 +2257,7 @@ function openSettingsModal() {
       meta: {}
     });
     if (isGasConfigured(state.settings)) {
-      await enqueueAction(state.settings, 'bulk_import', stagedImport, generateUuid(), onSyncProgress);
+      await enqueueTracked_('bulk_import', stagedImport, generateUuid(), onSyncProgress);
     }
     state.pendingCount = (await listOutbox()).length;
     closeModal();
@@ -1879,7 +2440,7 @@ async function saveCurrentObdScan() {
 
   state.obdScans.push(row);
   await saveSnapshotPart('obdScans', state.obdScans);
-  const res = await enqueueAction(state.settings, 'append_obd', row, txId, onSyncProgress);
+  const res = await enqueueTracked_('append_obd', row, txId, onSyncProgress);
   state.pendingCount = res.remaining ?? (await listOutbox()).length;
   await applyLatestObdOdometer_();
   renderAll();
@@ -1911,7 +2472,7 @@ async function triggerManualOrAutoSync() {
   }
   state.syncStatus = 'syncing';
   updateSyncPill();
-  const res = await flushOutbox(state.settings, onSyncProgress);
+  const res = await flushOutboxTracked_();
   if (res.flushed > 0) showToast(`대기 중이던 ${res.flushed}건 동기화 완료`);
   try {
     const snap = await pullAll(state.settings);
@@ -1955,6 +2516,7 @@ async function boot() {
     state.obdScans = snap.obdScans || [];
   }
 
+  state.qrTrips = await listQrTrips();
   state.pendingCount = (await listOutbox()).length;
   state.syncStatus = isGasConfigured(state.settings)
     ? (state.pendingCount > 0 ? 'pending' : 'online')
@@ -2003,11 +2565,15 @@ async function boot() {
     });
   }
   $('btnSaveObd').addEventListener('click', saveCurrentObdScan);
+  if ($('btnQrScan')) $('btnQrScan').addEventListener('click', openQrScanModal);
+  if ($('btnQrRetryAll')) $('btnQrRetryAll').addEventListener('click', retryQrPendingTrips_);
   let stagedTrips = [];
   const normalizeTripToObdRow = (t, fallbackIdx) => {
     const txId = String(t.tx_id || '').trim() || generateUuid();
-    const regenInt = t.dpf_regen_interrupted === true || t.dpf_regen_interrupted === 1 ||
-      String(t.dpf_regen_interrupted).toUpperCase() === 'TRUE' || String(t.dpf_regen_interrupted) === '1';
+    const regenRaw = t.dpf_regen_interrupted;
+    const regenBlank = regenRaw === undefined || regenRaw === null || regenRaw === '';
+    const regenInt = regenRaw === true || regenRaw === 1 ||
+      String(regenRaw).toUpperCase() === 'TRUE' || String(regenRaw) === '1';
     const rawStr = typeof t.raw_json === 'string' && t.raw_json
       ? t.raw_json
       : JSON.stringify(t);
@@ -2052,7 +2618,8 @@ async function boot() {
       max_atf_c: t.max_atf_c ?? '',
       diffp_idle_hpa: t.diffp_idle_hpa ?? '',
       diffp_load_hpa: t.diffp_load_hpa ?? '',
-      dpf_regen_interrupted: regenInt ? 'TRUE' : 'FALSE',
+      // 결측(null/undefined)은 FALSE 로 강제 변환하지 않고 빈 칸으로 둔다 (0/false 와 엄격 구분)
+      dpf_regen_interrupted: regenBlank ? '' : (regenInt ? 'TRUE' : 'FALSE'),
       dtc_stored: Array.isArray(t.dtc_codes) ? t.dtc_codes.join(',') : (t.dtc_codes ?? t.dtc_stored ?? ''),
       dtc_pending: Array.isArray(t.dtc_pending) ? t.dtc_pending.join(',') : (t.dtc_pending ?? ''),
       raw_json: rawStr,
@@ -2126,7 +2693,7 @@ async function boot() {
     await saveSnapshotPart('obdScans', state.obdScans);
     let lastRes = { synced: false, remaining: 0 };
     for (const row of toSave) {
-      lastRes = await enqueueAction(state.settings, 'append_obd', row, row.tx_id, onSyncProgress);
+      lastRes = await enqueueTracked_('append_obd', row, row.tx_id, onSyncProgress);
     }
     state.pendingCount = lastRes.remaining ?? (await listOutbox()).length;
     const count = toSave.length;
@@ -2158,14 +2725,21 @@ async function boot() {
   // 3-way sync flush triggers (Android power saving safe)
   window.addEventListener('online', () => {
     updateSyncPill();
-    if (isGasConfigured(state.settings)) flushOutbox(state.settings, onSyncProgress);
+    if (isGasConfigured(state.settings)) flushOutboxTracked_();
   });
   window.addEventListener('offline', updateSyncPill);
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      stopQrCamera_(); // 백그라운드 전환 시 카메라 스트림 즉시 정지
+      return;
+    }
     if (document.visibilityState === 'visible' && isGasConfigured(state.settings) && navigator.onLine) {
-      flushOutbox(state.settings, onSyncProgress);
+      flushOutboxTracked_();
     }
   });
+  // 페이지 이탈(언마운트) 시에도 카메라 track.stop() 보장
+  window.addEventListener('pagehide', () => { handleQrSessionOnModalClose_(); });
+  window.addEventListener('beforeunload', () => { stopQrCamera_(); });
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
@@ -2177,7 +2751,7 @@ async function boot() {
 
   // Opportunistic background pull when online & configured
   if (isGasConfigured(state.settings) && navigator.onLine) {
-    flushOutbox(state.settings, onSyncProgress).then(() => {
+    flushOutboxTracked_().then(() => {
       pullAll(state.settings).then(async (fresh) => {
         state.records = fresh.records;
         state.cycles = fresh.cycles.length ? fresh.cycles : state.cycles;

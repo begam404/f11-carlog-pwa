@@ -714,3 +714,46 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 /* Snooze chooser */
 .snooze-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
 .snooze-grid .btn { padding: 0 6px; }
+
+/* iDrive QR (F11QR v1) scan modal & inbox */
+.qr-badge-row { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.qr-txid { font-family: var(--mono); font-size: 10.5px; color: var(--text-mute); word-break: break-all; }
+.qr-err { color: #FF6961; }
+.qr-cam-wrap {
+  position: relative;
+  background: #000000;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+.qr-video { display: block; width: 100%; aspect-ratio: 1 / 1; object-fit: cover; background: #000000; }
+.qr-status-box {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+.qr-status-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; color: var(--text-dim); }
+#qrScanStatus { color: var(--text); font-weight: 600; }
+.qr-status-meta { font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.qr-result-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.qr-result-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-ctl);
+  padding: 8px 10px;
+  font-size: 11.5px;
+}
+.qr-result-row .muted { color: var(--text-dim); text-align: right; }
+.qr-received-empty { font-size: 11.5px; color: var(--text-mute); padding: 4px 2px; }
+.qr-paste-row { display: flex; gap: 8px; align-items: center; }
+.qr-paste-row .search-input { flex: 1; min-width: 0; }
+.qr-paste-row .btn { flex-shrink: 0; }

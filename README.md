@@ -41,6 +41,14 @@ MOST2-LIVE와 Vgate 등 외부 스캐너는 BMW 테스터 주소 `0x6F1`을 공�
 
 자동 주행요약은 HU의 `trips/pending/`에 저장합니다. `scripts/Sync-NbtTrips.ps1`이 ENET SSH로 회수해 기존 `append_obd` API에 전송합니다. 무선 Android Auto 동글을 통한 폰 직접 회수는 지원하지 않습니다.
 
+### iDrive QR 회수 (F11QR v1)
+- HU_NBT 화면의 주행요약 QR(`F11:1:<BASE45>`, RFC 9285 Base45)을 PWA **OBD 탭 → 「iDrive QR 스캔」**에서 후면 카메라로 스캔합니다.
+- 프레임: 12B 헤더(`magic "F1"`, version 1, frame_flags, `batch_id` u32 LE, `page_idx`, `page_cnt` 1..64, `trip_cnt` 1..16, reserved 0) + 독립 페이지 payload + 4B IEEE CRC32 LE. 레코드는 `uvarint`/ZigZag `svarint` + 32-bit presence bitmap(bit0..25, bit26..31=0).
+- `js/qr-codec.js` (코덱) · `js/qr-scanner.js` (카메라/BarcodeDetector → 로컬 `js/vendor/jsqr.js` Apache-2.0 폴백, 다중 페이지 수집기) · IndexedDB v2 `qr_trips` 회수함(`RECEIVED`/`QUEUED`/`UPLOADED`/`DUPLICATE`/`FAILED`).
+- 복원 시 `odometer_km=null`, `scanned_at=""` 결측 보존(표시만 `시각 미기록`), `timestamp` 별칭 미생성. 업로드는 `append_obd` + `tx_id` 멱등성(서버 `deduped` → `DUPLICATE`).
+- V14-M(73×73) 알파벳숫자 용량 528자 기준: `F11:1:` 접두 6자 제외 Base45 522자 → 프레임 348B → 실효 payload 332B/페이지.
+- 단위 테스트: `npm test` (= `node --test tests/test_qr_codec.mjs`, 외부 의존성 0). 벡터는 `tests/qr_vectors.json`.
+
 ## 5. 부분주유 연비 보정식
 - 표준 탱크 용량: **70L** (설정에서 변경 가능)
 - 공식:
@@ -49,7 +57,7 @@ MOST2-LIVE와 Vgate 등 외부 스캐너는 BMW 테스터 주소 `0x6F1`을 공�
 
 ## 6. 현재 동기화·연계 상태 (2026-12-24)
 
-- **공개 PWA**: `begam404/f11-carlog-pwa` — `sw.js` 캐시 `f11-carlog-v8`(Tesla minimal cockpit 테마), `71875bd` 기반 코드 + 문서 동기화(`gas/SHEET_SCHEMA.md`, 이 README).
+- **공개 PWA**: `begam404/f11-carlog-pwa` — `sw.js` 캐시 `f11-carlog-v9`(Tesla minimal cockpit 테마 + iDrive QR 회수 F11QR v1). v8 에서 v9 로 승격(앱 셸에 `js/vendor/jsqr.js`·`js/qr-codec.js`·`js/qr-scanner.js` 추가).
 - **라이브 GAS API**: `F11 차계부 API` **배포 버전 3** — 시트 `v2.0` 5탭(`설정`·`기록`·`교환주기`·`리콜`·`OBD스캔`) 적응형, `OBD스캔` **28열**, `normalizeObdPayload_` 별칭 정규화, `append_obd` 응답에 `tx_id` 반환. 레포의 `gas/Code.gs`는 v1 템플릿이므로 **라이브 Apps Script에 덮어쓰지 말 것** (28열 스키마·계약은 [`gas/SHEET_SCHEMA.md`](./gas/SHEET_SCHEMA.md)).
 - **Android 로거 연계**: `musa-lab-hm/f11-obd-logger` `219a033` (`v0.4-fieldtest`, GHA run `51556483961` success, JVM `48/48 PASS`).
   - 주행 중: 표준 OBD-II 전용(`0x6F1` 0회)

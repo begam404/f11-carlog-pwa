@@ -3,6 +3,11 @@ import { generateUuid } from './calc.js';
 
 const REQUEST_TIMEOUT_MS = 8000;
 
+function isOnline_() {
+  if (typeof navigator === 'undefined') return true;
+  return navigator.onLine !== false;
+}
+
 export function isGasConfigured(settings) {
   return Boolean(settings && settings.gasUrl && String(settings.gasUrl).trim().startsWith('https://'));
 }
@@ -88,50 +93,165 @@ export async function pullAll(settings) {
   return snapshot;
 }
 
+/**
+ * 단일 outbox 항목 전송 + ACK 검증.
+ * - 성공 조건: 응답이 `ok === true` 이고, `resp.tx_id` 가 반환된 경우 요청한 `item.tx_id` 와 정확히 일치해야 한다.
+ *   (빈 ACK · 다른 tx_id ACK · ok!==true 는 성공으로 오인하지 않고 실패로 격리)
+ * - fatal (UNAUTHORIZED / 401 / 403 / 400 / BAD_REQUEST / 잘못된 ACK):
+ *     영구 삭제하지 않고 item 을 `status: 'failed', last_error, fatal: true` 로 아웃박스에 보존.
+ * - network/timeout: item 유지(retries+1, last_error), 상태는 'failed' 로 승격하지 않는다(pending).
+ * @returns {{ ok, fatal, deduped, status: 'UPLOADED'|'DUPLICATE'|'FAILED'|'QUEUED', response, item, error }}
+ */
+async function submitOutboxItem(settings, item) {
+  try {
+    const response = await callGas(settings, item.action, { ...item.payload, tx_id: item.tx_id });
+    const ackOk = Boolean(response && response.ok === true);
+    const respTxId = response && response.tx_id !== undefined && response.tx_id !== null && String(response.tx_id) !== ''
+      ? String(response.tx_id)
+      : null;
+    if (!ackOk || (respTxId !== null && respTxId !== item.tx_id)) {
+      const err = new Error(!ackOk
+        ? 'ACK 없음 (응답 ok:true 아님)'
+        : `ACK tx_id 불일치 (응답 ${respTxId} ≠ 요청 ${item.tx_id})`);
+      err.kind = 'fatal';
+      err.response = response;
+      return isolateFailedItem(item, err);
+    }
+    const deduped = response.deduped === true;
+    return {
+      ok: true,
+      fatal: false,
+      deduped,
+      status: deduped ? 'DUPLICATE' : 'UPLOADED',
+      response,
+      item,
+      error: null
+    };
+  } catch (err) {
+    if (err && err.kind === 'fatal') return isolateFailedItem(item, err);
+    // network / timeout: 자동 재시도 대상으로 보존 (원본 payload 불변)
+    const next = {
+      ...item,
+      retries: (item.retries || 0) + 1,
+      last_error: (err && err.message) || '전송 실패',
+      status: item.status === 'failed' ? 'failed' : 'pending'
+    };
+    await addOutboxItem(next);
+    return {
+      ok: false,
+      fatal: false,
+      deduped: false,
+      status: 'QUEUED',
+      response: null,
+      item: next,
+      error: err || new Error('전송 실패')
+    };
+  }
+}
+
+async function isolateFailedItem(item, err) {
+  const next = {
+    ...item,
+    status: 'failed',
+    fatal: true,
+    last_error: (err && err.message) || '전송 실패',
+    retries: (item.retries || 0) + 1
+  };
+  await addOutboxItem(next);
+  return {
+    ok: false,
+    fatal: true,
+    deduped: false,
+    status: 'FAILED',
+    response: err && err.response ? err.response : null,
+    item: next,
+    error: err || new Error('전송 실패')
+  };
+}
+
+function toItemInfo(outcome, fallbackItem) {
+  const item = outcome.ok ? fallbackItem : outcome.item;
+  return {
+    item,
+    tx_id: item.tx_id,
+    action: item.action,
+    ok: outcome.ok,
+    status: outcome.status,
+    deduped: outcome.deduped,
+    fatal: outcome.fatal,
+    response: outcome.response,
+    error: outcome.error,
+    retries: item.retries || 0
+  };
+}
+
 let flushingPromise = null;
 
 /**
  * FIFO sequential Outbox flush.
- * - Retains item on network/timeout error and increments retries.
- * - Drops permanently on 4xx/validation error while reporting the error message.
+ * - 성공(ACK 일치) 항목만 outbox 에서 제거. deduped 여부를 uploaded/deduped 로 구분 보고.
+ * - `status === 'failed'` 항목은 자동 루프에서 건너뛴다 (명시적 재전송: `includeFailed: true` 또는 retryOutboxItem).
+ * - fatal 오류 시 해당 항목을 failed 로 격리 보관하고 자동 루프를 중단한다 (UNAUTHORIZED 반복 호출 방지).
+ * - network/timeout 오류 시 항목을 보존하고 루프를 중단한다.
+ *
+ * @param {object|null} onProgress
+ * @param {{ includeFailed?: boolean, onlyTxIds?: string[]|null, onItemResult?: Function|null }} options
+ * @returns {Promise<{flushed:number, uploaded:number, deduped:number, failed:number, remaining:number, errors:string[]}>}
  */
-export async function flushOutbox(settings, onProgress) {
-  if (!isGasConfigured(settings)) {
-    return { flushed: 0, remaining: (await listOutbox()).length, errors: [] };
-  }
-  if (!navigator.onLine) {
-    return { flushed: 0, remaining: (await listOutbox()).length, errors: [] };
+export async function flushOutbox(settings, onProgress = null, options = {}) {
+  const { includeFailed = false, onlyTxIds = null, onItemResult = null } = options || {};
+
+  if (!isGasConfigured(settings) || !isOnline_()) {
+    return { flushed: 0, uploaded: 0, deduped: 0, failed: 0, remaining: (await listOutbox()).length, errors: [] };
   }
   if (flushingPromise) return flushingPromise;
 
   flushingPromise = (async () => {
     const queue = await listOutbox();
+    const onlySet = Array.isArray(onlyTxIds) ? new Set(onlyTxIds) : null;
+    const candidates = queue.filter((item) => {
+      if (onlySet && !onlySet.has(item.tx_id)) return false;
+      if (item.status === 'failed' && !includeFailed) return false;
+      return true;
+    });
+
     let flushed = 0;
+    let uploaded = 0;
+    let deduped = 0;
+    let failed = 0;
     const errors = [];
 
-    for (const item of queue) {
-      try {
-        if (onProgress) onProgress({ state: 'syncing', pending: queue.length - flushed });
-        await callGas(settings, item.action, { ...item.payload, tx_id: item.tx_id });
+    for (const item of candidates) {
+      if (onProgress) onProgress({ state: 'syncing', pending: queue.length - flushed });
+      const outcome = await submitOutboxItem(settings, item);
+      const info = toItemInfo(outcome, item);
+
+      if (outcome.ok) {
         await removeOutboxItem(item.tx_id);
         flushed++;
-      } catch (err) {
-        if (err.kind === 'fatal') {
-          errors.push(`${item.action}: ${err.message}`);
-          await removeOutboxItem(item.tx_id);
-        } else {
-          item.retries = (item.retries || 0) + 1;
-          item.last_error = err.message;
-          await addOutboxItem(item);
-          errors.push(err.message);
-          break; // Stop FIFO on network/timeout error to preserve ordering
+        if (outcome.deduped) deduped++; else uploaded++;
+        if (onItemResult) {
+          try { await onItemResult(info); } catch { /* callback errors must not corrupt the queue */ }
         }
+      } else {
+        failed++;
+        errors.push(`${item.action}: ${info.error.message}`);
+        if (onItemResult) {
+          try { await onItemResult(info); } catch { /* noop */ }
+        }
+        break; // fatal(UNAUTHORIZED 등)·network 모두 루프 중단 (반복 호출 방지 / 순서 보존)
       }
     }
 
     const remaining = (await listOutbox()).length;
-    if (onProgress) onProgress({ state: remaining > 0 ? 'pending' : (errors.length ? 'error' : 'online'), pending: remaining, errors });
-    return { flushed, remaining, errors };
+    if (onProgress) {
+      onProgress({
+        state: remaining > 0 ? 'pending' : (errors.length ? 'error' : 'online'),
+        pending: remaining,
+        errors
+      });
+    }
+    return { flushed, uploaded, deduped, failed, remaining, errors };
   })();
 
   try {
@@ -141,7 +261,46 @@ export async function flushOutbox(settings, onProgress) {
   }
 }
 
-export async function enqueueAction(settings, action, payload, txId = generateUuid(), onProgress = null) {
+/**
+ * 단일 아웃박스 항목 명시적 재전송 (실패/대기 건 버튼용).
+ * 실패해도 원본은 보존되며, 성공(ACK 일치) 시에만 outbox 에서 제거한다.
+ */
+export async function retryOutboxItem(settings, txId, { onProgress = null, onItemResult = null } = {}) {
+  if (flushingPromise) {
+    try { await flushingPromise; } catch { /* noop */ }
+  }
+  if (!isGasConfigured(settings)) {
+    const err = new Error('GAS Web App URL이 설정되지 않았습니다.');
+    err.kind = 'config';
+    throw err;
+  }
+  if (!isOnline_()) {
+    return { found: false, ok: false, status: 'OFFLINE', deduped: false, fatal: false, error: new Error('오프라인 상태입니다.'), item: null, info: null };
+  }
+  const queue = await listOutbox();
+  const item = queue.find((q) => q.tx_id === txId);
+  if (!item) {
+    return { found: false, ok: false, status: 'MISSING', deduped: false, fatal: false, error: new Error('아웃박스에 없는 항목입니다.'), item: null, info: null };
+  }
+  if (onProgress) onProgress({ state: 'syncing', pending: queue.length });
+  const outcome = await submitOutboxItem(settings, item);
+  const info = toItemInfo(outcome, item);
+  if (outcome.ok) await removeOutboxItem(txId);
+  if (onItemResult) {
+    try { await onItemResult(info); } catch { /* noop */ }
+  }
+  const remaining = (await listOutbox()).length;
+  if (onProgress) {
+    onProgress({
+      state: remaining > 0 ? 'pending' : (outcome.ok ? 'online' : 'error'),
+      pending: remaining,
+      errors: outcome.ok ? [] : [info.error.message]
+    });
+  }
+  return { found: true, ...outcome, remaining, info };
+}
+
+export async function enqueueAction(settings, action, payload, txId = generateUuid(), onProgress = null, flushOptions = null) {
   const item = {
     tx_id: txId,
     action,
@@ -152,17 +311,20 @@ export async function enqueueAction(settings, action, payload, txId = generateUu
   };
   await addOutboxItem(item);
 
-  if (!isGasConfigured(settings) || !navigator.onLine) {
+  if (!isGasConfigured(settings) || !isOnline_()) {
     const remaining = (await listOutbox()).length;
     return { queued: true, synced: false, tx_id: txId, remaining };
   }
 
-  const res = await flushOutbox(settings, onProgress);
+  const res = await flushOutbox(settings, onProgress, flushOptions || {});
   return {
     queued: true,
-    synced: res.remaining === 0 && res.errors.length === 0,
+    synced: res.remaining === 0 && res.errors.length === 0 && res.failed === 0,
     tx_id: txId,
     remaining: res.remaining,
-    errors: res.errors
+    errors: res.errors,
+    uploaded: res.uploaded,
+    deduped: res.deduped,
+    failed: res.failed
   };
 }
