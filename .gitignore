@@ -11,6 +11,10 @@ f11-records-*.csv
 .env
 .env.*
 
+# Dependencies (not used by the zero-build PWA; keep stray npm installs out)
+node_modules/
+package-lock.json
+
 # OS & editor
 .DS_Store
 Thumbs.db

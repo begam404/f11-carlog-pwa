@@ -1,17 +1,20 @@
 const DB_NAME = 'f11_carlog_db';
-const DB_VERSION = 1;
+// v2: iDrive QR 주행요약 회수함(`qr_trips`, keyPath 'tx_id') 추가. 기존 snapshot/outbox/settings 는 무손실 유지.
+const DB_VERSION = 2;
 
 const STORES = {
   SNAPSHOT: 'snapshot',
   OUTBOX: 'outbox',
-  SETTINGS: 'settings'
+  SETTINGS: 'settings',
+  QR_TRIPS: 'qr_trips'
 };
 
 let dbPromise = null;
 const memFallback = {
   snapshot: new Map(),
   outbox: new Map(),
-  settings: new Map()
+  settings: new Map(),
+  qr_trips: new Map()
 };
 let usingFallback = false;
 
@@ -34,6 +37,9 @@ function openDb() {
         }
         if (!db.objectStoreNames.contains(STORES.SETTINGS)) {
           db.createObjectStore(STORES.SETTINGS, { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains(STORES.QR_TRIPS)) {
+          db.createObjectStore(STORES.QR_TRIPS, { keyPath: 'tx_id' });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -175,17 +181,65 @@ export async function removeOutboxItem(txId) {
   });
 }
 
+/* -------------------------------------------------------------------------- */
+/* QR 주행요약 회수함 (IndexedDB v2: qr_trips, keyPath 'tx_id')                 */
+/*   { tx_id, batch_id, received_at, status, last_error, retries, payload }     */
+/*   status: 'RECEIVED' | 'QUEUED' | 'UPLOADED' | 'DUPLICATE' | 'FAILED'       */
+/*   payload: ENET 과 동일한 원본 trip JSON 객체 — 절대 변형·삭제하지 않는다.      */
+/* -------------------------------------------------------------------------- */
+export async function getQrTrip(txId) {
+  const res = await idbReq(STORES.QR_TRIPS, 'readonly', (store, mem) => {
+    if (mem) return mem.get(txId) || null;
+    return store.get(txId);
+  });
+  return res || null;
+}
+
+export async function upsertQrTrip(record) {
+  if (!record || !record.tx_id) throw new Error('upsertQrTrip: tx_id is required');
+  const row = record;
+  return idbReq(STORES.QR_TRIPS, 'readwrite', (store, mem) => {
+    if (mem) {
+      mem.set(row.tx_id, row);
+      return true;
+    }
+    return store.put(row);
+  });
+}
+
+/** received_at 최신순 (동일 시각은 tx_id 오름차순) */
+export async function listQrTrips() {
+  const rows = await idbReq(STORES.QR_TRIPS, 'readonly', (store, mem) => {
+    if (mem) return Array.from(mem.values());
+    return store.getAll();
+  });
+  return (rows || []).slice().sort((a, b) =>
+    String(b.received_at || '').localeCompare(String(a.received_at || '')) ||
+    String(a.tx_id || '').localeCompare(String(b.tx_id || ''))
+  );
+}
+
+export async function updateQrTripStatus(txId, status, patch = {}) {
+  const cur = await getQrTrip(txId);
+  if (!cur) return null;
+  const next = { ...cur, ...patch, status };
+  await upsertQrTrip(next);
+  return next;
+}
+
 export async function clearAllLocalData() {
   const db = await openDb();
   if (!db || usingFallback) {
     memFallback.snapshot.clear();
     memFallback.outbox.clear();
+    memFallback.qr_trips.clear();
     return true;
   }
   return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORES.SNAPSHOT, STORES.OUTBOX], 'readwrite');
+    const tx = db.transaction([STORES.SNAPSHOT, STORES.OUTBOX, STORES.QR_TRIPS], 'readwrite');
     tx.objectStore(STORES.SNAPSHOT).clear();
     tx.objectStore(STORES.OUTBOX).clear();
+    tx.objectStore(STORES.QR_TRIPS).clear();
     tx.oncomplete = () => resolve(true);
     tx.onerror = () => reject(tx.error);
   });
