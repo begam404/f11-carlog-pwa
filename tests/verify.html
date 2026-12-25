@@ -22,6 +22,8 @@
       assembleF11QrBatch,
       buildObdPayloadFromTrip,
       validateTxId,
+      parseUtcTxStamp,
+      epochSecToUtcIsoZ,
       isFormulaInjectionString,
       F11QR_V14M,
       crc32,
@@ -69,7 +71,7 @@
 
     // --- F11QR v1 (NEXT6 R2) ---
     const sampleTrip = {
-      tx_id: 'nbt_20261225_083015_4123', scanned_at: '2026-12-25 08:30', source: 'nbt_most2_trip', adapter: 'HU_NBT MOST2 + CDS',
+      tx_id: 'nbt_20261225_083015_4123', scanned_at: '2026-12-25T08:30:15Z', source: 'nbt_most2_trip', adapter: 'HU_NBT MOST2 + CDS',
       odometer_km: null, samples: 1840, trip_km: 27, trip_min: 34, cold_start: 1, dpf_regen_interrupted: 0, dpf_valid: 1,
       has_batt_cnt: 1, avg_batt_v: 12.44, ambient_temp_c: -2.5, fuel_l: 41.2, fuel_pct: 58.9, range_km: 780,
       battery_soc_pct: 78, avg_cons_l100: 6.8, battery_v: 12.44, min_batt_v: 11.92, coolant_c: 91, oil_c: 96.5,
@@ -91,6 +93,16 @@
       eq(dec.tripCount, 1);
       eq(dec.batchId, 123456789);
       assertDeep(dec.trips[0], sampleTrip);
+    });
+
+    test('F11QR v1: UTC/ISO-Z — tx_id UTC 왕복(+9h 변형 없음), scanned_at ISO Z', () => {
+      const utc = parseUtcTxStamp('20261225_083015');
+      eq(utc, Date.UTC(2026, 11, 25, 8, 30, 15) / 1000);
+      eq(epochSecToUtcIsoZ(utc), '2026-12-25T08:30:15Z');
+      const trip = { ...sampleTrip, tx_id: 'nbt_20261225_083015_412', scanned_at: '2026-12-25T08:30:15Z' };
+      const dec = decodeF11QrPage(buildF11QrText(encodeF11QrPage([trip], { batchId: 1 })));
+      eq(dec.trips[0].tx_id, 'nbt_20261225_083015_412');
+      eq(dec.trips[0].scanned_at, '2026-12-25T08:30:15Z');
     });
 
     test('F11QR v1: 결측/음수/nbt_boot_ + 빈 scanned_at 보존', () => {

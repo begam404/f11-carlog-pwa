@@ -25,8 +25,9 @@
  *   tx_id
  *     tx_type uint8
  *       0: `nbt_YYYYMMDD_HHMMSS_<pid>`   -> tx_epoch_s (uvarint, UTC 초) + pid (uvarint)
- *          ※ YYYYMMDD_HHMMSS 는 **KST(UTC+9)** 벽시계다. tx_epoch_s = KST 벽시계를 UTC 초로 환산한 값.
- *            (예: 2026-12-25 08:30:15 KST = 2026-12-24T23:30:15Z = 1798155015)
+ *          ※ YYYYMMDD_HHMMSS 는 **UTC** 벽시계다 (C 인코더 `f11_panel.h` 의 `gmtime_r`, 통합 명세 F11QR_V1.md).
+ *            tx_epoch_s = UTC 벽시계를 그대로 epoch 초로 읽은 값 (+9h 변환 금지).
+ *            (예: 2026-12-25T08:30:15Z = 1798187415)
  *       1: `nbt_boot_<pid>_<tail>`       -> pid (uvarint) + tail (uvarint, 0..999999)
  *       2: 임의 UTF-8 fallback           -> len (uvarint, 1..47) + len bytes
  *   samples (uvarint), trip_km (uvarint), trip_min (uvarint)
@@ -44,7 +45,8 @@
  *    22 dpf_ash_g ×100 uvarint       23 dpf_dist_since_km ×1 uvarint
  *    24 dpf_avg_regen_km ×1 uvarint
  *    25 scanned_at (UTC 초): tx_type=0 이면 svarint(scanned_epoch - tx_epoch), 아니면 uvarint(scanned_epoch)
- *       bit25=0 이면 scanned_at = "" (결측 보존 — 현재 시각으로 덮어쓰지 않는다)
+ *       bit25=0 이거나 scanned_epoch === 0 이면 scanned_at = "" (결측 보존 — 현재 시각으로 덮어쓰지 않는다)
+ *       복원 문자열은 **UTC ISO 8601 `Z`** (`YYYY-MM-DDTHH:mm:ssZ`, 밀리초 없음) — 예: `2026-12-25T08:30:15Z`
  *
  * 결정론적 복원
  *   source = 'nbt_most2_trip', adapter = 'HU_NBT MOST2 + CDS', odometer_km = null, dtc_codes = ""
@@ -55,6 +57,7 @@
  * QR V14-M (73×73) 알파벳숫자 용량 = 528자 (ISO/IEC 18004:2015 Table 7)
  *   `F11:1:` 접두 6자 제외 → Base45 최대 522자 → 프레임 최대 348B → 16B 오버헤드 제외 실효 payload 332B.
  *   (plan.md 초안의 "739" 는 V14-M 알파벳숫자 실측 용량 528자와 불일치하여 528자 기준으로 구현·검증했다.)
+ *   ※ 용량 계산상 페이지당 15건(짧은 레코드 기준)은 이론치 — 실제 C 인코더 page cap = 6 (15건은 이론치).
  */
 
 export const F11QR_SCHEME = 'F11';
@@ -69,7 +72,6 @@ export const F11QR_MAX_TRIP_CNT = 16;
 export const F11QR_MAX_BATCH_ID = 0xFFFFFFFF;
 export const F11QR_BITMAP_RESERVED_MASK = 0xFC000000; // bits 26..31
 export const F11QR_FLAGS_RESERVED_MASK = 0xF0; // bits 4..7
-export const F11QR_KST_OFFSET_SEC = 9 * 3600;
 export const F11QR_MAX_EPOCH_SEC = 4102444800; // 2100-01-01T00:00:00Z
 export const F11QR_FUEL_TANK_L = 70;
 
@@ -77,6 +79,7 @@ export const F11QR_FUEL_TANK_L = 70;
 export const F11QR_TX_ID_RE = /^(nbt_\d{8}_\d{6}_\d{1,7}|nbt_boot_\d{1,7}_\d{1,6}|[A-Za-z0-9_.-]{4,47})$/;
 export const F11QR_PURE_NEGATIVE_NUMBER_RE = /^-(?:0|[1-9]\d*)(?:\.\d+)?$/;
 
+/** V14-M(73×73) 알파벳숫자 528자 기준 예산. ※ C 인코더 page cap = 6 (15건은 이론치). */
 export const F11QR_V14M = Object.freeze({
   version: 14,
   ecc: 'M',
@@ -411,12 +414,12 @@ export function assertSafeSheetPayload(payload, path = 'payload') {
 }
 
 /* -------------------------------------------------------------------------- */
-/* tx_id 검증 / 분류 (KST 타임스탬프)                                            */
+/* tx_id 검증 / 분류 (UTC 타임스탬프 — C 인코더 gmtime_r)                        */
 /* -------------------------------------------------------------------------- */
 function pad2(n) { return String(n).padStart(2, '0'); }
 
-/** 'YYYYMMDD_HHMMSS' (KST 벽시계) -> UTC epoch seconds. 유효하지 않으면 null */
-export function parseKstTxStamp(stamp15) {
+/** 'YYYYMMDD_HHMMSS' (UTC 벽시계) -> UTC epoch seconds. 유효하지 않으면 null */
+export function parseUtcTxStamp(stamp15) {
   if (typeof stamp15 !== 'string') return null;
   const m = /^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})$/.exec(stamp15);
   if (!m) return null;
@@ -426,34 +429,35 @@ export function parseKstTxStamp(stamp15) {
   const dt = new Date(utcMs);
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d ||
       dt.getUTCHours() !== h || dt.getUTCMinutes() !== mi || dt.getUTCSeconds() !== s) return null;
-  const epoch = Math.floor(utcMs / 1000) - F11QR_KST_OFFSET_SEC;
+  const epoch = Math.floor(utcMs / 1000);
   if (epoch < 0 || epoch > F11QR_MAX_EPOCH_SEC) return null;
   return epoch;
 }
 
-export function epochSecToKstDate(epochSec) {
-  return new Date((epochSec + F11QR_KST_OFFSET_SEC) * 1000);
+/** UTC epoch seconds -> Date (UTC 구성요소 조회용) */
+export function epochSecToUtcDate(epochSec) {
+  return new Date(epochSec * 1000);
 }
 
-/** UTC epoch seconds -> KST 'YYYYMMDD_HHMMSS' */
-export function epochSecToKstTxStamp(epochSec) {
-  const d = epochSecToKstDate(epochSec);
+/** UTC epoch seconds -> UTC 'YYYYMMDD_HHMMSS' */
+export function epochSecToUtcTxStamp(epochSec) {
+  const d = epochSecToUtcDate(epochSec);
   return `${d.getUTCFullYear()}${pad2(d.getUTCMonth() + 1)}${pad2(d.getUTCDate())}_` +
     `${pad2(d.getUTCHours())}${pad2(d.getUTCMinutes())}${pad2(d.getUTCSeconds())}`;
 }
 
-/** UTC epoch seconds -> KST 로컬 스탬프 'YYYY-MM-DD HH:mm' (초가 0이 아니면 ':ss' 추가) */
-export function epochSecToKstLocalStamp(epochSec) {
-  const d = epochSecToKstDate(epochSec);
-  const base = `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ` +
-    `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
-  return d.getUTCSeconds() === 0 ? base : `${base}:${pad2(d.getUTCSeconds())}`;
+/** UTC epoch seconds -> UTC ISO 8601 'YYYY-MM-DDTHH:mm:ssZ' (밀리초 없음) */
+export function epochSecToUtcIsoZ(epochSec) {
+  const d = epochSecToUtcDate(epochSec);
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}T` +
+    `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}Z`;
 }
 
 /**
  * scanned_at 문자열 -> UTC epoch seconds.
- * - KST 나이브 스탬프('YYYY-MM-DD HH:mm[:ss]' 또는 'YYYY-MM-DDTHH:mm[:ss]') 는 KST 로 해석 (시트 계약: KST 로컬 스탬프)
- * - Z / 오프셋이 붙은 ISO-8601 은 그 오프셋대로 해석
+ * - ISO 8601 (`Z` / `+00:00` / `±HH:MM` / `±HHMM` 오프셋) 은 그 오프셋대로 UTC 초로 환산
+ * - 타임존이 없는 나이브 스탬프('YYYY-MM-DD HH:mm[:ss]' 또는 'YYYY-MM-DDTHH:mm[:ss]') 는 **UTC** 로 해석
+ *   (F11QR v1 계약: 시각은 UTC / ISO Z — C 인코더 `gmtime_r`)
  */
 export function parseScannedAtToEpoch(value) {
   if (typeof value !== 'string') throw qrErr('BAD_FIELD_TYPE', 'scanned_at: 문자열이어야 합니다');
@@ -470,7 +474,7 @@ export function parseScannedAtToEpoch(value) {
         dt.getUTCHours() !== h || dt.getUTCMinutes() !== mi || dt.getUTCSeconds() !== sec) {
       throw qrErr('BAD_SCANNED_AT', `scanned_at 날짜가 유효하지 않습니다: ${s}`);
     }
-    const epoch = Math.floor(utcMs / 1000) - F11QR_KST_OFFSET_SEC;
+    const epoch = Math.floor(utcMs / 1000);
     if (epoch < 0 || epoch > F11QR_MAX_EPOCH_SEC) throw qrErr('BAD_SCANNED_AT', `scanned_at 범위 밖: ${s}`);
     return epoch;
   }
@@ -484,11 +488,14 @@ export function parseScannedAtToEpoch(value) {
   throw qrErr('BAD_SCANNED_AT', `scanned_at 형식 미지원: ${s}`);
 }
 
+/** plan.md 표기 이름 호환 별칭 (`parseScannedAtEpochS` = UTC epoch seconds) */
+export const parseScannedAtEpochS = parseScannedAtToEpoch;
+
 /**
  * tx_id 정규식 + 보안 검증.
  * - 수식 인젝션 선두 문자 거부 (문자열 필드)
  * - 선두 `-` / `.` 및 연속 `..` 무조건 거부
- * - `nbt_YYYYMMDD_HHMMSS_pid` 의 KST 날짜 유효성 확인
+ * - `nbt_YYYYMMDD_HHMMSS_pid` 의 UTC 날짜 유효성 확인
  */
 export function validateTxId(txId) {
   if (typeof txId !== 'string') throw qrErr('BAD_TX_ID', 'tx_id 는 문자열이어야 합니다');
@@ -498,8 +505,8 @@ export function validateTxId(txId) {
   if (!F11QR_TX_ID_RE.test(txId)) throw qrErr('BAD_TX_ID', `tx_id 형식 불일치: ${JSON.stringify(txId)}`);
   const m = /^nbt_(\d{8})_(\d{6})_\d{1,7}$/.exec(txId);
   if (m) {
-    if (parseKstTxStamp(`${m[1]}_${m[2]}`) === null) {
-      throw qrErr('BAD_TX_ID', `tx_id KST 날짜/시각 무효: ${JSON.stringify(txId)}`);
+    if (parseUtcTxStamp(`${m[1]}_${m[2]}`) === null) {
+      throw qrErr('BAD_TX_ID', `tx_id UTC 날짜/시각 무효: ${JSON.stringify(txId)}`);
     }
   }
   return true;
@@ -510,8 +517,8 @@ export function classifyTxId(txId) {
   validateTxId(txId);
   let m = /^nbt_(\d{8})_(\d{6})_(\d{1,7})$/.exec(txId);
   if (m) {
-    const epoch = parseKstTxStamp(`${m[1]}_${m[2]}`);
-    if (epoch === null) throw qrErr('BAD_TX_ID', `tx_id KST 시각 무효: ${txId}`);
+    const epoch = parseUtcTxStamp(`${m[1]}_${m[2]}`);
+    if (epoch === null) throw qrErr('BAD_TX_ID', `tx_id UTC 시각 무효: ${txId}`);
     const pid = Number(m[3]);
     if (pid > F11QR_RANGE.pid[1]) throw qrErr('BAD_TX_ID', `tx_id pid 범위 초과: ${txId}`);
     if (`nbt_${m[1]}_${m[2]}_${pid}` === txId) return { txType: 0, txEpoch: epoch, pid };
@@ -628,19 +635,22 @@ export function encodeTripRecord(trip) {
     bitmap = (bitmap | (1 << spec.bit)) >>> 0;
   }
 
-  // bit 25: scanned_at (UTC 초). 결측("") 이면 비트 0 유지.
+  // bit 25: scanned_at (UTC 초). 결측("") 또는 epoch 0 이면 비트 0 유지.
   const scannedRaw = trip.scanned_at;
   if (scannedRaw !== undefined && scannedRaw !== null && scannedRaw !== '') {
     if (typeof scannedRaw !== 'string') throw qrErr('BAD_FIELD_TYPE', 'scanned_at: 문자열이어야 합니다');
     const scannedEpoch = parseScannedAtToEpoch(scannedRaw);
     if (scannedEpoch === null) throw qrErr('BAD_SCANNED_AT', 'scanned_at 이 비었습니다');
-    bitmap = (bitmap | (1 << SCANNED_BIT)) >>> 0;
-    if (txInfo.txType === 0) {
-      const delta = scannedEpoch - txInfo.txEpoch;
-      if (delta < -2147483648 || delta > 2147483647) throw qrErr('OUT_OF_RANGE', 'scanned_at - tx_epoch delta 범위 초과');
-      fieldWriter.svarint(delta);
-    } else {
-      fieldWriter.uvarint(scannedEpoch);
+    // 계약: scanned_epoch_s === 0 은 결측과 동일하게 취급 (디코더가 "" 로 복원)
+    if (scannedEpoch > 0) {
+      bitmap = (bitmap | (1 << SCANNED_BIT)) >>> 0;
+      if (txInfo.txType === 0) {
+        const delta = scannedEpoch - txInfo.txEpoch;
+        if (delta < -2147483648 || delta > 2147483647) throw qrErr('OUT_OF_RANGE', 'scanned_at - tx_epoch delta 범위 초과');
+        fieldWriter.svarint(delta);
+      } else {
+        fieldWriter.uvarint(scannedEpoch);
+      }
     }
   }
 
@@ -666,7 +676,7 @@ function decodeTripRecord(reader) {
     if (txEpoch > F11QR_MAX_EPOCH_SEC) throw qrErr('BAD_TX_ID', `tx_epoch_s 범위 밖: ${txEpoch}`);
     const pid = reader.uvarint(4);
     if (pid > F11QR_RANGE.pid[1]) throw qrErr('BAD_TX_ID', `pid 범위 밖: ${pid}`);
-    txId = `nbt_${epochSecToKstTxStamp(txEpoch)}_${pid}`;
+    txId = `nbt_${epochSecToUtcTxStamp(txEpoch)}_${pid}`;
   } else if (txType === 1) {
     const pid = reader.uvarint(4);
     const tail = reader.uvarint(4);
@@ -729,7 +739,8 @@ function decodeTripRecord(reader) {
     if (!Number.isFinite(scannedEpoch) || scannedEpoch < 0 || scannedEpoch > F11QR_MAX_EPOCH_SEC) {
       throw qrErr('BAD_SCANNED_AT', `scanned_at epoch 범위 밖: ${scannedEpoch}`);
     }
-    scannedAt = epochSecToKstLocalStamp(scannedEpoch);
+    // 계약: scanned_epoch_s === 0 은 결측("") 보존, > 0 이면 UTC ISO 8601 `Z` (밀리초 없음)
+    scannedAt = scannedEpoch === 0 ? '' : epochSecToUtcIsoZ(scannedEpoch);
   }
 
   return buildDecodedTrip({

@@ -208,11 +208,21 @@ test('B1. tests/qr_vectors.json — 벡터 2건 원본 trip → QR 문자열/프
     assert.equal(cap.fitsSingleRecord, true);
     assert.equal(cap.tripsPerPage, v.v14m.trips_per_page_for_record);
   }
-  // 벡터 1: KST tx_id → UTC epoch 변환 확인 (2026-12-25 08:30:15 KST = 2026-12-24T23:30:15Z)
-  const kstEpoch = q.parseKstTxStamp('20261225_083015');
-  assert.equal(kstEpoch, Date.UTC(2026, 11, 24, 23, 30, 15) / 1000);
-  assert.equal(q.epochSecToKstTxStamp(kstEpoch), '20261225_083015');
-  assert.equal(q.epochSecToKstLocalStamp(kstEpoch), '2026-12-25 08:30:15');
+  // 벡터 1: UTC tx_id → UTC epoch (2026-12-25 08:30:15 UTC = 1798187415) — +9h 변형 금지
+  const utcEpoch = q.parseUtcTxStamp('20261225_083015');
+  assert.equal(utcEpoch, Date.UTC(2026, 11, 25, 8, 30, 15) / 1000);
+  assert.equal(utcEpoch, 1798187415);
+  assert.equal(q.epochSecToUtcTxStamp(utcEpoch), '20261225_083015');
+  assert.equal(q.epochSecToUtcIsoZ(utcEpoch), '2026-12-25T08:30:15Z');
+  assert.equal(q.F11QR_KST_OFFSET_SEC, undefined, 'KST 오프셋 상수 제거 (UTC 계약)');
+  // 벡터 1 UTC/ISO-Z 계약 필드
+  assert.equal(V1.tx_type, 0);
+  assert.equal(V1.tx_epoch_s, utcEpoch);
+  assert.equal(V1.scanned_epoch_s, utcEpoch);
+  assert.equal(V1.scanned_delta_s, 0);
+  assert.equal(V1.original_trip.tx_id, 'nbt_20261225_083015_4123');
+  assert.equal(V1.original_trip.scanned_at, '2026-12-25T08:30:15Z');
+  assert.equal(V1.decoded_trip.scanned_at, '2026-12-25T08:30:15Z');
   // 벡터 1의 decoded raw_json/memo 결정론
   assert.equal(V1.decoded_trip.raw_json, '{"samples":1840,"trip_km":27,"trip_min":34,"avg_cons_l100":6.8,"cold_start":1,"dpf_ash_g":7.4,"dpf_since_km":186,"dpf_avg_km":412,"max_egt_c":512}');
   assert.equal(V1.decoded_trip.memo, 'trip 27km 34m, samples 1840, ash 7.4g, since 186/412km');
@@ -253,7 +263,7 @@ test('C1. 전체 결측(null) — presence bitmap 0, 모든 선택 필드 null �
 
 test('C2. 0 값은 결측이 아니다 — oil_c 0, boost 0, dpf_soot 0, ambient 0, fuel_l 0, SOC 0', () => {
   const trip = mkTrip({
-    tx_id: 'nbt_20260101_000000_1', scanned_at: '2026-01-01 00:00',
+    tx_id: 'nbt_20260101_000000_1', scanned_at: '2026-01-01T00:00:00Z',
     oil_c: 0, max_boost_bar: 0, last_boost_bar: -0.15, dpf_soot_g: 0, ambient_temp_c: 0, fuel_l: 0, battery_soc_pct: 0,
     coolant_c: 0, range_km: 0, diffp_load_hpa: 0, warmup_to_75c_s: 0
   });
@@ -269,7 +279,7 @@ test('C2. 0 값은 결측이 아니다 — oil_c 0, boost 0, dpf_soot 0, ambient
 
 test('C3. 음수 svarint (외기온 -12.5°C, 차압 -3.5 hPa, 부스트 -0.15 bar, 유온 -5.5°C)', () => {
   const trip = mkTrip({
-    tx_id: 'nbt_20261226_000100_88', scanned_at: '2026-12-26 00:01',
+    tx_id: 'nbt_20261226_000100_88', scanned_at: '2026-12-26T00:01:00Z',
     ambient_temp_c: -12.5, diffp_idle_hpa: -3.5, diffp_load_hpa: -15.5, max_boost_bar: -0.15, last_boost_bar: -0.15,
     oil_c: -5.5, intake_c: -18, coolant_c: -20, max_clt_c: 105, max_eoil_c: 112.5, max_atf_c: 95, max_egt_c: 640,
     start_clt_c: -8, warmup_to_75c_s: 0
@@ -321,7 +331,7 @@ test('C5. dpf_valid 0/1 · has_batt_cnt 0/1 · cold_start · dpf_regen_interrupt
         const coldStart = (dpfValid + hasBatt + regen) % 2;
         const trip = mkTrip({
           tx_id: `nbt_boot_${4500 + dpfValid * 10 + hasBatt}_${100 + regen}`,
-          scanned_at: '2026-12-26 07:00',
+          scanned_at: '2026-12-26T07:00:00Z',
           samples: 100, trip_km: 5, trip_min: 8, cold_start: coldStart,
           dpf_valid: dpfValid, has_batt_cnt: hasBatt, dpf_regen_interrupted: regen,
           battery_v: 12.31, avg_batt_v: hasBatt === 1 ? 12.31 : null,
@@ -381,22 +391,24 @@ test('C7. boost_bar 우선순위 (max_boost_bar ?? last_boost_bar ?? null) / dpf
   assert.equal(none.boost_bar, null);
 });
 
-test('C8. tx_id 3종 복원 — nbt_/nbt_boot_/fallback UTF-8, KST·PID·tail', () => {
-  // type 0 (KST)
-  const t0 = roundtrip(mkTrip({ tx_id: 'nbt_20261225_083015_4123', scanned_at: '2026-12-25 08:30' })).trip;
+test('C8. tx_id 3종 복원 — nbt_/nbt_boot_/fallback UTF-8, UTC·PID·tail', () => {
+  // type 0 (UTC 벽시계 — gmtime_r)
+  const t0 = roundtrip(mkTrip({ tx_id: 'nbt_20261225_083015_4123', scanned_at: '2026-12-25T08:30:00Z' })).trip;
   assert.equal(t0.tx_id, 'nbt_20261225_083015_4123');
-  assert.equal(t0.scanned_at, '2026-12-25 08:30');
-  // 자정 경계 KST → UTC 전날
-  const midnight = roundtrip(mkTrip({ tx_id: 'nbt_20261226_000000_1', scanned_at: '2026-12-26 00:00' })).trip;
+  assert.equal(t0.scanned_at, '2026-12-25T08:30:00Z');
+  // 자정 경계 UTC 그대로 (KST +9h 변환 없음)
+  const midnight = roundtrip(mkTrip({ tx_id: 'nbt_20261226_000000_1', scanned_at: '2026-12-26T00:00:00Z' })).trip;
   assert.equal(midnight.tx_id, 'nbt_20261226_000000_1');
-  assert.equal(q.parseKstTxStamp('20261226_000000'), Date.UTC(2026, 11, 25, 15, 0, 0) / 1000);
+  assert.equal(midnight.scanned_at, '2026-12-26T00:00:00Z');
+  assert.equal(q.parseUtcTxStamp('20261226_000000'), Date.UTC(2026, 11, 26, 0, 0, 0) / 1000);
   // type 1
   const t1 = roundtrip(mkTrip({ tx_id: 'nbt_boot_4521_999999', scanned_at: '' })).trip;
   assert.equal(t1.tx_id, 'nbt_boot_4521_999999');
   // type 2 fallback (정규 포맷 아님, 길이 4..47, 손실 없음)
   for (const fb of ['nbt_qr_trip_0001', 'trip.2026-12-25_a', 'ABC123', 'nbt_20261225_083015_0123']) {
-    const tf = roundtrip(mkTrip({ tx_id: fb, scanned_at: '2026-12-25 08:30' })).trip;
+    const tf = roundtrip(mkTrip({ tx_id: fb, scanned_at: '2026-12-25T08:30:00Z' })).trip;
     assert.equal(tf.tx_id, fb, `fallback ${fb}`);
+    assert.equal(tf.scanned_at, '2026-12-25T08:30:00Z', `fallback scanned_at ${fb}`);
   }
   assert.equal(q.classifyTxId('nbt_20261225_083015_4123').txType, 0);
   assert.equal(q.classifyTxId('nbt_boot_4521_999999').txType, 1);
@@ -404,18 +416,85 @@ test('C8. tx_id 3종 복원 — nbt_/nbt_boot_/fallback UTF-8, KST·PID·tail', 
   assert.equal(q.classifyTxId('nbt_20261225_083015_0123').txType, 2); // 선행 0 pid → 손실 없는 fallback
 });
 
-test('C9. warmup_to_75c_s 음수는 bit14=0(결측), scanned_at 초 포함·오프셋 ISO 파싱', () => {
+test('C9. warmup_to_75c_s 음수는 bit14=0(결측), scanned_at 초 포함·오프셋 ISO 파싱(UTC 기준)', () => {
   const trip = mkTrip({ tx_id: 'nbt_boot_13_1', scanned_at: '', warmup_to_75c_s: -5 });
   const out = roundtrip(trip).trip;
   assert.equal(out.warmup_to_75c_s, null);
 
+  // 타임존 없는 나이브 스탬프는 UTC 로 해석 → UTC ISO Z 로 복원
   const withSec = roundtrip(mkTrip({ tx_id: 'nbt_boot_13_2', scanned_at: '2026-12-25 08:30:45' })).trip;
-  assert.equal(withSec.scanned_at, '2026-12-25 08:30:45');
-  // ISO +09:00 도 같은 KST 벽시계
+  assert.equal(withSec.scanned_at, '2026-12-25T08:30:45Z');
+  // ISO +09:00 은 UTC 로 환산 (08:30+09:00 = 전날 23:30Z)
   const iso = roundtrip(mkTrip({ tx_id: 'nbt_boot_13_3', scanned_at: '2026-12-25T08:30:00+09:00' })).trip;
-  assert.equal(iso.scanned_at, '2026-12-25 08:30');
+  assert.equal(iso.scanned_at, '2026-12-24T23:30:00Z');
+  // +00:00 오프셋도 UTC
+  const utcOff = roundtrip(mkTrip({ tx_id: 'nbt_boot_13_5', scanned_at: '2026-12-25T08:30:00+00:00' })).trip;
+  assert.equal(utcOff.scanned_at, '2026-12-25T08:30:00Z');
+  // Z 표기 그대로 UTC ISO Z
   const zulu = roundtrip(mkTrip({ tx_id: 'nbt_boot_13_4', scanned_at: '2026-12-24T23:30:00Z' })).trip;
-  assert.equal(zulu.scanned_at, '2026-12-25 08:30');
+  assert.equal(zulu.scanned_at, '2026-12-24T23:30:00Z');
+});
+
+test('C10. UTC/ISO-Z 계약 — nbt_20261225_083015_412 왕복(+9h 변형 없음), bit25 delta=0, scanned_at ISO Z 복원', () => {
+  // tx_id → UTC epoch (KST 가정이면 -9h, 디코딩에서 +9h → 20261225_173015 로 변형되던 지점)
+  const want = Date.UTC(2026, 11, 25, 8, 30, 15) / 1000;
+  assert.equal(q.parseUtcTxStamp('20261225_083015'), want);
+  assert.equal(q.epochSecToUtcTxStamp(want), '20261225_083015');
+  assert.equal(q.epochSecToUtcIsoZ(want), '2026-12-25T08:30:15Z');
+
+  // parseScannedAtToEpoch: ISO Z · +00:00 · 오프셋 · 나이브(UTC 해석)
+  assert.equal(q.parseScannedAtToEpoch('2026-12-25T08:30:15Z'), want);
+  assert.equal(q.parseScannedAtToEpoch('2026-12-25T08:30:15+00:00'), want);
+  assert.equal(q.parseScannedAtToEpoch('2026-12-25T17:30:15+09:00'), want);
+  assert.equal(q.parseScannedAtToEpoch('2026-12-25T17:30:15+0900'), want);
+  assert.equal(q.parseScannedAtToEpoch('2026-12-25 08:30:15'), want);
+  assert.equal(q.parseScannedAtToEpoch('2026-12-25 08:30'), Date.UTC(2026, 11, 25, 8, 30, 0) / 1000);
+  assert.equal(q.parseScannedAtToEpoch(''), null);
+  assert.equal(q.parseScannedAtEpochS, q.parseScannedAtToEpoch);
+  throwsCode(() => q.parseScannedAtToEpoch('2026-13-01T00:00:00Z'), 'BAD_SCANNED_AT');
+  throwsCode(() => q.parseScannedAtToEpoch('not-a-date'), 'BAD_SCANNED_AT');
+
+  const trip = mkTrip({
+    tx_id: 'nbt_20261225_083015_412', scanned_at: '2026-12-25T08:30:15Z',
+    samples: 5, trip_km: 1, trip_min: 1
+  });
+  const { frame, trip: out } = roundtrip(trip);
+  // 절대 +9시간 변형(20261225_173015)이 아니며 scanned_at 은 UTC ISO Z 그대로 복원
+  assert.equal(out.tx_id, 'nbt_20261225_083015_412');
+  assert.notEqual(out.tx_id, 'nbt_20261225_173015_412');
+  assert.equal(out.scanned_at, '2026-12-25T08:30:15Z');
+
+  // 레코드 내부: tx_epoch_s = UTC 초, bitmap bit25=1, delta = scanned_epoch - tx_epoch = 0 (svarint 1B 0x00)
+  const rec = q.encodeTripRecord(trip);
+  let pos = 1; // tx_type
+  const txEpochField = q.decodeUvarint(rec, pos); pos = txEpochField.next;
+  assert.equal(txEpochField.value, want);
+  pos = q.decodeUvarint(rec, pos).next; // pid
+  pos = q.decodeUvarint(rec, pos).next; // samples
+  pos = q.decodeUvarint(rec, pos).next; // trip_km
+  pos = q.decodeUvarint(rec, pos).next; // trip_min
+  pos += 1; // flags
+  const bitmap = (rec[pos] | (rec[pos + 1] << 8) | (rec[pos + 2] << 16) | (rec[pos + 3] << 24)) >>> 0;
+  assert.equal((bitmap >>> 25) & 1, 1, 'bit25 scanned_at presence');
+  assert.equal(q.decodeSvarint(rec, pos + 4).value, 0, 'scanned_at - tx_epoch delta = 0');
+  assert.equal(rec[rec.length - 1], 0x00, 'delta svarint(0) = 0x00');
+  assert.equal(frame.length - 4 - 12, rec.length);
+
+  // scanned_epoch_s === 0 은 bit25=1 이어도 "" 결측 보존
+  const zeroScanned = q.buildF11QrFrameRaw({
+    payload: Uint8Array.from([1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0])
+  });
+  const zeroTrip = q.decodeF11QrPage(zeroScanned).trips[0];
+  assert.equal(zeroTrip.tx_id, 'nbt_boot_1_2');
+  assert.equal(zeroTrip.scanned_at, '');
+
+  // 나이브(UTC 해석) 스탬프도 저장 후 UTC ISO Z 로 정규화 복원
+  const naiveTrip = roundtrip(mkTrip({
+    tx_id: 'nbt_20261225_083015_412', scanned_at: '2026-12-25 08:30:15',
+    samples: 5, trip_km: 1, trip_min: 1
+  })).trip;
+  assert.equal(naiveTrip.tx_id, 'nbt_20261225_083015_412');
+  assert.equal(naiveTrip.scanned_at, '2026-12-25T08:30:15Z');
 });
 
 /* -------------------------------------------------------------------------- */
@@ -626,7 +705,7 @@ test('E3. 레코드 flags bit4..7 · presence bitmap bit26..31 · tx_type 미지
   const payload = q.encodeTripRecord(V1.original_trip);
   // [txType][txEpoch ...][pid ...][samples...][tripKm][tripMin][flags] — flags 오프셋을 찾기 위해 앞부분 길이 계산
   // type 0: 1 + len(uvarint(txEpoch)) + len(uvarint(pid)) + len(samples) + len(tripKm) + len(tripMin)
-  const txEpoch = q.parseKstTxStamp('20261225_083015');
+  const txEpoch = q.parseUtcTxStamp('20261225_083015');
   const flagsOffset = 1 + q.encodeUvarint(txEpoch).length + q.encodeUvarint(4123).length +
     q.encodeUvarint(1840).length + q.encodeUvarint(27).length + q.encodeUvarint(34).length;
   for (const badFlags of [0x10, 0x20, 0x40, 0x80, 0xF0]) {

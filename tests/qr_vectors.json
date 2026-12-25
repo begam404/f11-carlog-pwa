@@ -2,7 +2,8 @@
   "scheme": "F11QR v1",
   "generated_by": "deterministic encode of original_trip via js/qr-codec.js (batch_id/page_index/page_count fixed below)",
   "endianness": "little-endian for all multi-byte integers (header.batch_id, bitmap uint32, crc32)",
-  "tx_id_kst_note": "tx_type=0 의 YYYYMMDD_HHMMSS 는 KST(UTC+9) 벽시계이며 tx_epoch_s 는 이를 UTC 초로 환산한 값. scanned_at 복원은 KST \"YYYY-MM-DD HH:mm\" (초가 0이 아니면 \":ss\").",
+  "tx_id_utc_note": "tx_type=0 의 YYYYMMDD_HHMMSS 는 UTC 벽시계(C 인코더 f11_panel.h gmtime_r)이며 tx_epoch_s 는 그 UTC 초 그대로다(+9h 변환 금지). scanned_at 복원은 UTC ISO 8601 Z (\"YYYY-MM-DDTHH:mm:ssZ\", 밀리초 없음). scanned_epoch_s === 0 이면 \"\" (결측 보존).",
+  "c_encoder_page_cap_note": "V14-M 용량 계산상 페이지당 15건은 이론치이며, 실제 C 인코더 page cap = 6 (15건은 이론치).",
   "v14m_budget": {
     "qr_version": "14-M (73x73)",
     "alphanumeric_capacity": 528,
@@ -16,13 +17,13 @@
   "vectors": [
     {
       "id": "normal-trip",
-      "description": "정상 주행 1건 — nbt_YYYYMMDD_HHMMSS_pid (KST), 스캔 시각, 모든 대표 필드, dpf_valid=1, has_batt_cnt=1",
+      "description": "정상 주행 1건 — nbt_YYYYMMDD_HHMMSS_pid (UTC, gmtime_r), scanned_at UTC ISO Z(+9h 변형 없음, bit25 delta=0), 모든 대표 필드, dpf_valid=1, has_batt_cnt=1",
       "batch_id": 123456789,
       "page_index": 0,
       "page_count": 1,
       "original_trip": {
         "tx_id": "nbt_20261225_083015_4123",
-        "scanned_at": "2026-12-25 08:30",
+        "scanned_at": "2026-12-25T08:30:15Z",
         "source": "nbt_most2_trip",
         "adapter": "HU_NBT MOST2 + CDS",
         "odometer_km": null,
@@ -68,7 +69,7 @@
       },
       "decoded_trip": {
         "tx_id": "nbt_20261225_083015_4123",
-        "scanned_at": "2026-12-25 08:30",
+        "scanned_at": "2026-12-25T08:30:15Z",
         "source": "nbt_most2_trip",
         "adapter": "HU_NBT MOST2 + CDS",
         "odometer_km": null,
@@ -112,13 +113,13 @@
         "raw_json": "{\"samples\":1840,\"trip_km\":27,\"trip_min\":34,\"avg_cons_l100\":6.8,\"cold_start\":1,\"dpf_ash_g\":7.4,\"dpf_since_km\":186,\"dpf_avg_km\":412,\"max_egt_c\":512}",
         "memo": "trip 27km 34m, samples 1840, ash 7.4g, since 186/412km"
       },
-      "qr_text": "F11:1:E*8V501Y2%MB100V50030L6RSJRMRJPBMGJ3SY1FGW7I0OWJQVHB+9Y R.ALI0NIKH.R33B0LB0$U9FL0:80.42O80N2163SPUQ8$S7NNOWJ1U3TKR71",
-      "frame_hex": "4631010015cd5b07000101000087d6b6d9069b20b00e1b220dffffff03319c038c064e44dc09a809b6018a0f1ca401f202044c9c03c0019410b00180085ade09d309e405ba019c031d02d93434",
+      "qr_text": "F11:1:E*8V501Y2%MB100V50G30KYQSJRMRJPBMGJ3SY1FGW7I0OWJQVHB+9Y R.ALI0NIKH.R33B0LB0$U9FL0:80.42O80N2163SPUQ8$S7NNOWJ350-3450",
+      "frame_hex": "4631010015cd5b07000101000097d3b8d9069b20b00e1b220dffffff03319c038c064e44dc09a809b6018a0f1ca401f202044c9c03c0019410b00180085ade09d309e405ba019c0300e4205405",
       "frame_bytes": 77,
       "payload_bytes": 61,
       "record_bytes": 61,
       "base45_chars": 116,
-      "crc32": "0x3434d902",
+      "crc32": "0x055420e4",
       "v14m": {
         "alphanumeric_capacity": 528,
         "max_base45_chars": 522,
@@ -126,7 +127,11 @@
         "max_payload_bytes": 332,
         "fits_single_page": true,
         "trips_per_page_for_record": 5
-      }
+      },
+      "tx_type": 0,
+      "tx_epoch_s": 1798187415,
+      "scanned_epoch_s": 1798187415,
+      "scanned_delta_s": 0
     },
     {
       "id": "sparse-negative-boot",
@@ -240,7 +245,8 @@
         "max_payload_bytes": 332,
         "fits_single_page": true,
         "trips_per_page_for_record": 15
-      }
+      },
+      "tx_type": 1
     }
   ]
 }
