@@ -46,7 +46,8 @@ MOST2-LIVE와 Vgate 등 외부 스캐너는 BMW 테스터 주소 `0x6F1`을 공�
 - 프레임: 12B 헤더(`magic "F1"`, version 1, frame_flags, `batch_id` u32 LE, `page_idx`, `page_cnt` 1..64, `trip_cnt` 1..16, reserved 0) + 독립 페이지 payload + 4B IEEE CRC32 LE. 레코드는 `uvarint`/ZigZag `svarint` + 32-bit presence bitmap(bit0..25, bit26..31=0).
 - `js/qr-codec.js` (코덱) · `js/qr-scanner.js` (카메라/BarcodeDetector → 로컬 `js/vendor/jsqr.js` Apache-2.0 폴백, 다중 페이지 수집기) · IndexedDB v2 `qr_trips` 회수함(`RECEIVED`/`QUEUED`/`UPLOADED`/`DUPLICATE`/`FAILED`).
 - 복원 시 `odometer_km=null`, `scanned_at=""` 결측 보존(표시만 `시각 미기록`), `timestamp` 별칭 미생성. 업로드는 `append_obd` + `tx_id` 멱등성(서버 `deduped` → `DUPLICATE`).
-- V14-M(73×73) 알파벳숫자 용량 528자 기준: `F11:1:` 접두 6자 제외 Base45 522자 → 프레임 348B → 실효 payload 332B/페이지.
+- **시각 규약(UTC / ISO `Z`, C 인코더 `gmtime_r`)**: `tx_id`의 `nbt_YYYYMMDD_HHMMSS_pid`는 UTC 벽시계 그대로다(예: `2026-12-25T08:30:15Z` → `nbt_20261225_083015_412`, KST +9시간 변환 없음). `scanned_at`은 UTC ISO 8601 `Z`(`YYYY-MM-DDTHH:MM:SSZ`, 밀리초 없음)로 복원하며 `scanned_epoch_s===0`·bit25=0 은 `""` 결측을 보존한다.
+- V14-M(73×73) 알파벳숫자 용량 528자 기준: `F11:1:` 접두 6자 제외 Base45 522자 → 프레임 348B → 실효 payload 332B/페이지. (용량 계산상 페이지당 15건은 이론치 — 실제 C 인코더 `page cap = 6`.)
 - 단위 테스트: `npm test` (= `node --test tests/test_qr_codec.mjs`, 외부 의존성 0). 벡터는 `tests/qr_vectors.json`.
 
 ## 5. 부분주유 연비 보정식
@@ -57,7 +58,7 @@ MOST2-LIVE와 Vgate 등 외부 스캐너는 BMW 테스터 주소 `0x6F1`을 공�
 
 ## 6. 현재 동기화·연계 상태 (2026-12-24)
 
-- **공개 PWA**: `begam404/f11-carlog-pwa` — `sw.js` 캐시 `f11-carlog-v9`(Tesla minimal cockpit 테마 + iDrive QR 회수 F11QR v1). v8 에서 v9 로 승격(앱 셸에 `js/vendor/jsqr.js`·`js/qr-codec.js`·`js/qr-scanner.js` 추가).
+- **공개 PWA**: `begam404/f11-carlog-pwa` — `sw.js` 캐시 `f11-carlog-v10`(v9 → v10: F11QR v1 `tx_id`/`scanned_at` **UTC / ISO `Z`** 계약 정정, 테마·기능 변경 없음).
 - **라이브 GAS API**: `F11 차계부 API` **배포 버전 3** — 시트 `v2.0` 5탭(`설정`·`기록`·`교환주기`·`리콜`·`OBD스캔`) 적응형, `OBD스캔` **28열**, `normalizeObdPayload_` 별칭 정규화, `append_obd` 응답에 `tx_id` 반환. 레포의 `gas/Code.gs`는 v1 템플릿이므로 **라이브 Apps Script에 덮어쓰지 말 것** (28열 스키마·계약은 [`gas/SHEET_SCHEMA.md`](./gas/SHEET_SCHEMA.md)).
 - **Android 로거 연계**: `musa-lab-hm/f11-obd-logger` `219a033` (`v0.4-fieldtest`, GHA run `51556483961` success, JVM `48/48 PASS`).
   - 주행 중: 표준 OBD-II 전용(`0x6F1` 0회)
