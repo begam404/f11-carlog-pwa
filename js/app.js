@@ -49,7 +49,7 @@ import {
 import { isGasConfigured, pullAll, flushOutbox, enqueueAction, retryOutboxItem } from './api.js';
 import { ElmBleClient, runOneTapScan, runSimulatedScan } from './obd.js';
 import { buildObdPayloadFromTrip } from './qr-codec.js';
-import { QrTripCollector, createQrScanner } from './qr-scanner.js';
+import { QrTripCollector, createQrScanner, decodeQrFromImageFile } from './qr-scanner.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -104,6 +104,29 @@ function showToast(msg, ms = 2400) {
   el.classList.remove('hidden');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.add('hidden'), ms);
+}
+
+/* --- v16 시작 화면(화이트 스튜디오 F11) 페이드아웃 --- */
+const SPLASH_MIN_MS = 900;
+const SPLASH_FADE_MS = 420;
+
+function splashElapsedMs_() {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') return performance.now();
+  return SPLASH_MIN_MS;
+}
+
+/** 앱 셸 첫 렌더가 끝나면 시작 화면을 최소 0.9초 보여 준 뒤 부드럽게 걷어 내고 상태바 색을 앱 테마로 되돌린다. */
+function dismissSplash_() {
+  const el = $('appSplash');
+  if (!el || el.dataset.dismissed === '1') return;
+  el.dataset.dismissed = '1';
+  const wait = Math.max(0, SPLASH_MIN_MS - splashElapsedMs_());
+  setTimeout(() => {
+    el.classList.add('is-leaving');
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', '#000000');
+    setTimeout(() => el.classList.add('hidden'), SPLASH_FADE_MS + 80);
+  }, wait);
 }
 
 function openModal(title, html) {
@@ -2265,6 +2288,15 @@ function stopQrCamera_(session = qrSession) {
   if (!session) return;
   try { session.scanner?.stop?.(); } catch { /* noop */ }
   session.scanner = null;
+  if (session === qrSession) setQrCamButtons_(false);
+}
+
+/** 카메라 상태에 맞춰 '카메라 끄기' ↔ '카메라 켜기' 버튼을 바꾼다. */
+function setQrCamButtons_(running) {
+  const stopBtn = $('btnQrStopCam');
+  const startBtn = $('btnQrStartCam');
+  if (stopBtn) stopBtn.classList.toggle('hidden', !running);
+  if (startBtn) startBtn.classList.toggle('hidden', running);
 }
 
 /** 모달 닫기/페이지 이탈 시: 카메라 정지 후 이미 수신한 독립 페이지 주행이 있으면 유실 없이 접수한다. */
@@ -2389,7 +2421,8 @@ function openQrResultModal_(snap, result, { manual } = {}) {
   if (result.queued > 0 || result.failed > 0) showToast('대기·실패 건은 QR 회수함에서 재전송할 수 있습니다.', 3200);
 }
 
-function openQrScanModal() {
+function openQrScanModal(opts = {}) {
+  const autoStartCamera = !(opts && opts.autoStartCamera === false);
   if (qrSession) {
     // 이전 세션 정리 (수신분은 유실 없이 접수)
     const prev = qrSession;
@@ -2400,7 +2433,7 @@ function openQrScanModal() {
       processQrCollectedTrips_(prev.collector).catch(() => {});
     }
   }
-  // 보안: location.hash(#qr=) 등 URL 주입 경로는 읽지 않는다 — 카메라 프레임/직접 붙여넣기만 허용
+  // 보안: location.hash(#qr=) 등 URL 주입 경로는 읽지 않는다 — 카메라 프레임/사진첩 이미지/직접 붙여넣기만 허용
   const collector = new QrTripCollector({
     onUpdate: (snap) => {
       renderQrScanSnapshot_(snap);
@@ -2427,6 +2460,14 @@ function openQrScanModal() {
     <div class="btn-row" style="margin-top:10px">
       <button type="button" id="btnQrManualEnd" class="btn amber">수동 종료</button>
       <button type="button" id="btnQrStopCam" class="btn">카메라 끄기</button>
+      <button type="button" id="btnQrStartCam" class="btn hidden">카메라 켜기</button>
+    </div>
+    <div class="qr-gallery-pick" style="margin-top:10px">
+      <label for="qrGalleryFile" class="btn full" id="qrGalleryModalPick">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><rect x="3" y="4" width="18" height="16"/><path d="M3 16l5-5 4 4 3-3 6 6"/><circle cx="9" cy="9" r="1.4"/></svg>
+        <span>사진첩에서 불러오기</span>
+      </label>
+      <div class="field-hint" style="margin-top:6px">iDrive 화면 캡처·사진에 QR이 보이면 사진첩에서 골라 같은 검증·수신 경로(F11QR v1)로 읽습니다.</div>
     </div>
     <hr class="divider">
     <div class="field">
@@ -2435,16 +2476,18 @@ function openQrScanModal() {
         <input type="text" id="qrPasteInput" class="search-input" placeholder="F11:1:…" autocomplete="off" spellcheck="false">
         <button type="button" id="btnQrPasteApply" class="btn sm">수신</button>
       </div>
-      <div class="field-hint">카메라를 쓸 수 없을 때 QR 문자열을 직접 붙여넣어 같은 디코더·검증 경로로 수신합니다.</div>
+      <div class="field-hint">카메라·사진첩을 쓸 수 없을 때 QR 문자열을 직접 붙여넣어 같은 디코더·검증 경로로 수신합니다.</div>
     </div>
   `);
 
   $('btnQrManualEnd').addEventListener('click', () => finishQrScan_({ manual: true }));
   $('btnQrStopCam').addEventListener('click', () => {
     stopQrCamera_(session);
+    setQrCamButtons_(false);
     const st = $('qrScanStatus');
-    if (st) st.textContent = '카메라 꺼짐 · QR 텍스트 붙여넣기로 계속 수신 가능';
+    if (st) st.textContent = '카메라 꺼짐 · 사진첩에서 불러오기 또는 QR 텍스트 붙여넣기로 계속 수신 가능';
   });
+  $('btnQrStartCam').addEventListener('click', () => startQrCamera_(session));
   const pasteApply = () => {
     const input = $('qrPasteInput');
     const val = input?.value || '';
@@ -2459,25 +2502,104 @@ function openQrScanModal() {
 
   renderQrScanSnapshot_(collector.snapshot());
 
+  if (autoStartCamera) {
+    startQrCamera_(session);
+  } else {
+    setQrCamButtons_(false);
+    const st = $('qrScanStatus');
+    if (st) st.textContent = '사진첩에서 QR 사진을 선택하거나 카메라 켜기를 누르세요';
+  }
+}
+
+/** QR 스캔 모달의 후면 카메라를 시작한다 (모달 열기·'카메라 켜기' 공용). */
+function startQrCamera_(session = qrSession) {
+  if (!session || session.processed) return;
+  if (session.scanner && session.scanner.isRunning) return;
+  const video = $('qrVideo');
+  if (!video) return;
+  stopQrCamera_(session);
   session.scanner = createQrScanner({
-    video: $('qrVideo'),
+    video,
     onDetect: (text) => handleQrDetectedText_(text),
     onError: (err) => {
       const box = $('qrCamError');
       if (box) { box.textContent = qrCamErrorMessage_(err); box.classList.remove('hidden'); }
     }
   });
+  setQrCamButtons_(true);
+  const st = $('qrScanStatus');
+  if (st && session.collector.totalPages === 0) st.textContent = '카메라 준비 중…';
   session.scanner.start().then(() => {
     if (qrSession === session && session.collector.totalPages === 0) {
-      const st = $('qrScanStatus');
-      if (st) st.textContent = 'iDrive 화면의 주행요약 QR을 비춰 주세요';
+      const st2 = $('qrScanStatus');
+      if (st2) st2.textContent = 'iDrive 화면의 주행요약 QR을 비춰 주세요';
     }
   }).catch((err) => {
+    if (qrSession === session) setQrCamButtons_(false);
     const box = $('qrCamError');
     if (box) { box.textContent = qrCamErrorMessage_(err); box.classList.remove('hidden'); }
-    const st = $('qrScanStatus');
-    if (st) st.textContent = '카메라 사용 불가 · QR 텍스트 붙여넣기 사용';
+    const st2 = $('qrScanStatus');
+    if (st2 && session.collector.totalPages === 0) st2.textContent = '카메라 사용 불가 · 사진첩에서 불러오기 또는 QR 텍스트 붙여넣기 사용';
   });
+}
+
+/** 사진첩에서 고른 QR 이미지 파일들을 카메라 감지와 같은 수집기(collector)로 수신한다. */
+async function processQrGalleryFiles_(files) {
+  const list = Array.from(files || []);
+  if (!list.length) return;
+  let session = qrSession;
+  if (!session || session.processed) {
+    openQrScanModal({ autoStartCamera: false });
+    session = qrSession;
+  }
+  if (!session) return;
+  stopQrCamera_(session); // 사진 해독 동안 카메라는 꺼 둔다
+  const errEl = $('qrCamError');
+  const st = $('qrScanStatus');
+  if (errEl) errEl.classList.add('hidden');
+  if (st) st.textContent = list.length > 1 ? `사진 ${list.length}장에서 QR 확인 중…` : '사진에서 QR 확인 중…';
+
+  let decoded = 0;
+  let missed = 0;
+  let openFailed = 0;
+  for (const file of list) {
+    if (qrSession !== session || session.processed) break;
+    try {
+      const hit = await decodeQrFromImageFile(file);
+      if (!hit || !hit.text) { missed++; continue; }
+      decoded++;
+      handleQrDetectedText_(hit.text); // 카메라 감지와 같은 F11QR v1 검증 + 다중 페이지 수집 경로
+    } catch {
+      openFailed++;
+    }
+  }
+  if (qrSession !== session || session.processed) return; // 전체 페이지 수신 완료 → finishQrScan_ 이 이미 종료 처리
+
+  const snap = session.collector.snapshot();
+  if (decoded === 0) {
+    if (errEl) {
+      errEl.textContent = openFailed > 0 && missed === 0
+        ? '사진을 열 수 없습니다. 다른 형식(JPG·PNG)의 사진을 선택하세요.'
+        : '사진에서 QR을 찾지 못했습니다. QR이 화면에 크게·선명하게 보이는 사진을 선택하세요.';
+      errEl.classList.remove('hidden');
+    }
+    if (st && snap.totalPages === 0) st.textContent = '사진에서 QR을 찾지 못했습니다 · 다른 사진을 선택하거나 카메라를 켜세요';
+    return;
+  }
+  renderQrScanSnapshot_(snap);
+  if (st && snap.totalTrips === 0) st.textContent = 'QR은 읽었지만 F11QR v1 주행요약이 아닙니다';
+}
+
+async function onQrGalleryFileChange_(e) {
+  const input = e && e.target;
+  const files = Array.from((input && input.files) || []);
+  if (input) input.value = ''; // 같은 사진을 다시 골라도 change 가 오도록 초기화
+  if (!files.length) return;
+  try { await processQrGalleryFiles_(files); }
+  catch (err) {
+    const box = $('qrCamError');
+    if (box) { box.textContent = `사진 해독 실패: ${(err && err.message) || err}`; box.classList.remove('hidden'); }
+  }
 }
 
 function renderAll() {
@@ -3603,6 +3725,13 @@ async function boot() {
   }
   $('btnSaveObd').addEventListener('click', saveCurrentObdScan);
   if ($('btnQrScan')) $('btnQrScan').addEventListener('click', openQrScanModal);
+  if ($('btnQrGallery')) $('btnQrGallery').addEventListener('click', () => {
+    // 모달(사진첩 모드)을 먼저 연 뒤 같은 클릭 제스처 안에서 파일 선택기를 띄운다
+    openQrScanModal({ autoStartCamera: false });
+    const input = $('qrGalleryFile');
+    if (input) { input.value = ''; input.click(); }
+  });
+  if ($('qrGalleryFile')) $('qrGalleryFile').addEventListener('change', onQrGalleryFileChange_);
   if ($('btnQrRetryAll')) $('btnQrRetryAll').addEventListener('click', retryQrPendingTrips_);
   let stagedTrips = [];
   const normalizeTripToObdRow = (t, fallbackIdx) => {
@@ -3785,6 +3914,7 @@ async function boot() {
 
   await applyLatestObdOdometer_();
   renderAll();
+  dismissSplash_();
 
   // Opportunistic background pull when online & configured
   if (isGasConfigured(state.settings) && navigator.onLine) {
