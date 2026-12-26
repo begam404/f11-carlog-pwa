@@ -1025,3 +1025,48 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .detail-back-btn:active { color: var(--blue-hi); }
 .detail-back-btn:focus-visible { outline: none; color: var(--blue-hi); }
 .detail-back-btn .chev { transform: rotate(180deg); color: currentColor; }
+
+/* v14: 고속도로 주행 기록 (통행료·하이패스) — 1탭 카드 + 전체 보기 모달 */
+#highwayCard { padding: 12px 14px; }
+#highwayCard .card-header { margin-bottom: 10px; }
+#tollRecentList { gap: 6px; }
+#tollRecentList .record-item { padding: 10px 13px; gap: 4px; }
+.toll-stat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
+.toll-stat {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 8px 12px;
+  min-width: 0;
+}
+.toll-stat-label { font-size: 10.5px; line-height: 1.2; color: var(--text-dim); }
+.toll-stat-val {
+  margin-top: 4px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.toll-stat-meta { margin-top: 2px; font-size: 10.5px; line-height: 1.2; color: var(--text-mute); }
+.toll-meta {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.005em;
+}
+#tollRecentList .record-item .chev, #tollModalList .record-item .chev { color: var(--text-mute); }
+
+/* 카테고리별 지출 — 통행료 행 탭 가능 */
+.spend-row.tappable { cursor: pointer; }
+.spend-row.tappable:hover strong { color: #FFFFFF; }
+.spend-row.tappable:active strong { color: var(--blue-hi); }
+.spend-row.tappable:focus-visible { outline: none; }
+.spend-row.tappable:focus-visible .spend-top > span:first-child { color: var(--blue-hi); }
+.spend-row.tappable .chev { display: inline-block; vertical-align: -2px; margin-left: 2px; color: var(--text-mute); }

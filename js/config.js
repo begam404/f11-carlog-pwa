@@ -11,6 +11,7 @@ export const VEHICLE_DEFAULTS = {
 
 export const DEFAULT_CATEGORIES = [
   '주유',
+  '통행료',
   '정비',
   '수리',
   '세금·보험·검사',
@@ -20,6 +21,7 @@ export const DEFAULT_CATEGORIES = [
 
 export const CATEGORY_COLORS = {
   '주유': '#3E6AE1',
+  '통행료': '#38BDF8',
   '정비': '#30D158',
   '수리': '#FF9F0A',
   '세금·보험·검사': '#8E8E93',

@@ -328,6 +328,168 @@ function renderFuelPriceCard_() {
   renderFuelPriceChart($('unitPriceChart'), fm.points || [], mode);
 }
 
+/* -------------------------------------------------------------------------- */
+/* v14: 고속도로 주행 기록 (통행료 · 하이패스)                                  */
+/*   Muse 주 1회 자동 수집 행: category '통행료', part_code 'TOLL',             */
+/*   tx_id 'hipass-YYYYMMDDHHMM-입구-출구-요금', place '출구'                   */
+/* -------------------------------------------------------------------------- */
+
+const TOLL_CATEGORY = '통행료';
+const TOLL_PART_CODE = 'TOLL';
+const TOLL_RECENT_LIMIT = 3;
+const TOLL_EMPTY_MSG = '아직 등록된 고속도로·하이패스 내역이 없습니다. (주 1회 자동 수집 예정)';
+
+function isTollRecord_(r) {
+  if (!r || !isActiveRecord(r)) return false;
+  return String(r.category || '').trim() === TOLL_CATEGORY
+    || String(r.part_code || '').trim().toUpperCase() === TOLL_PART_CODE;
+}
+
+function tollSort_(a, b) {
+  return String(b.date || '').localeCompare(String(a.date || ''))
+    || String(b.created_at || '').localeCompare(String(a.created_at || ''))
+    || String(b.tx_id || '').localeCompare(String(a.tx_id || ''));
+}
+
+function getTollRecords_() {
+  return (state.records || []).filter(isTollRecord_).sort(tollSort_);
+}
+
+function tollAmount_(r) {
+  return Math.max(0, toNumberOrNull(r.amount) || 0);
+}
+
+/** 통행료 행 보조 줄: date + memo(출구일시) — 메모가 없으면 place(출구) */
+function tollSubline_(r) {
+  const parts = [];
+  const date = String(r.date || '').trim();
+  if (date) parts.push(date);
+  const memo = String(r.memo || '').trim();
+  const place = String(r.place || r.vendor || '').trim();
+  if (memo) parts.push(memo);
+  else if (place) parts.push(place);
+  return parts.join(' · ');
+}
+
+function tollSummary_(records) {
+  const monthPrefix = todayLocalStr().slice(0, 7); // YYYY-MM (로컬 기준 이번 달)
+  let totalAmount = 0;
+  let monthAmount = 0;
+  let monthCount = 0;
+  for (const r of records) {
+    const amt = tollAmount_(r);
+    totalAmount += amt;
+    if (String(r.date || '').slice(0, 7) === monthPrefix) {
+      monthAmount += amt;
+      monthCount += 1;
+    }
+  }
+  return { totalAmount, totalCount: records.length, monthAmount, monthCount, monthPrefix };
+}
+
+function tollRowHtml_(r, attr, index) {
+  const title = r.title || '통행료';
+  const amount = formatKRW(tollAmount_(r));
+  return `
+    <div class="record-item tappable" role="button" tabindex="0" ${attr}="${index}" aria-label="${esc(title)} ${esc(amount)} 통행료 기록 보기">
+      <div class="record-top">
+        <div class="record-title">${esc(title)}</div>
+        <div class="record-side">
+          <div class="record-amount">${esc(amount)}</div>
+          ${ICON_CHEVRON}
+        </div>
+      </div>
+      <div class="record-meta toll-meta">${esc(tollSubline_(r))}</div>
+    </div>`;
+}
+
+function bindTollRowTaps_(root, rows, attr) {
+  root.querySelectorAll(`[${attr}]`).forEach((el) => {
+    const rec = rows[Number(el.getAttribute(attr))];
+    if (!rec) return;
+    const open = () => openRecordModal(rec); // 기존 기록 수정/삭제 모달 재사용
+    el.addEventListener('click', open);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+    });
+  });
+}
+
+function renderTollCard_() {
+  const tolls = getTollRecords_();
+  const sum = tollSummary_(tolls);
+  $('tollCount').textContent = `${tolls.length}건`;
+  $('tollStatGrid').innerHTML = `
+    <div class="toll-stat">
+      <div class="toll-stat-label">누적 통행료</div>
+      <div class="toll-stat-val num">${formatKRW(sum.totalAmount)}</div>
+      <div class="toll-stat-meta num">${sum.totalCount}건</div>
+    </div>
+    <div class="toll-stat">
+      <div class="toll-stat-label">이번 달</div>
+      <div class="toll-stat-val num">${formatKRW(sum.monthAmount)}</div>
+      <div class="toll-stat-meta num">${sum.monthCount}건</div>
+    </div>`;
+
+  if (tolls.length === 0) {
+    $('tollRecentList').innerHTML = `<div class="empty-state">${esc(TOLL_EMPTY_MSG)}</div>`;
+    return;
+  }
+  const recent = tolls.slice(0, TOLL_RECENT_LIMIT);
+  $('tollRecentList').innerHTML = recent.map((r, i) => tollRowHtml_(r, 'data-toll-row', i)).join('');
+  bindTollRowTaps_($('tollRecentList'), recent, 'data-toll-row');
+}
+
+let tollModalFilter_ = 'all'; // 'all' | 'month'
+
+function renderTollModalRows_() {
+  const listEl = $('tollModalList');
+  if (!listEl) return;
+  const all = getTollRecords_();
+  const sum = tollSummary_(all);
+  const filtered = tollModalFilter_ === 'month'
+    ? all.filter((r) => String(r.date || '').slice(0, 7) === sum.monthPrefix)
+    : all;
+  $('tollModalCount').textContent = `${filtered.length}건 표시 중`;
+  $('tollModalSummary').textContent = `전체 ${sum.totalCount}건 · 누적 ${formatKRW(sum.totalAmount)} · 이번 달 ${formatKRW(sum.monthAmount)} (${sum.monthCount}건)`;
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">${esc(tollModalFilter_ === 'month' ? '이번 달 등록된 통행료 내역이 없습니다.' : TOLL_EMPTY_MSG)}</div>`;
+    return;
+  }
+  listEl.innerHTML = filtered.map((r, i) => tollRowHtml_(r, 'data-toll-modal-row', i)).join('');
+  bindTollRowTaps_(listEl, filtered, 'data-toll-modal-row');
+}
+
+function openTollModal_(filter = 'all') {
+  tollModalFilter_ = filter === 'month' ? 'month' : 'all';
+  const chip = (key, label) => `<button type="button" class="chip${tollModalFilter_ === key ? ' active' : ''}" role="tab" aria-selected="${tollModalFilter_ === key ? 'true' : 'false'}" data-toll-filter="${key}">${label}</button>`;
+  const html = `
+    <div class="all-data-bar">
+      <div class="chip-row all-data-chips" role="tablist" aria-label="통행료 기간 필터">
+        ${chip('all', '전체')}${chip('month', '이번 달')}
+      </div>
+      <span class="all-data-count num" id="tollModalCount"></span>
+    </div>
+    <div class="all-data-summary num" id="tollModalSummary"></div>
+    <div id="tollModalList" class="list"></div>
+  `;
+  openModal('고속도로 주행 기록', html);
+  $('modalBody').querySelectorAll('[data-toll-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      tollModalFilter_ = btn.dataset.tollFilter === 'month' ? 'month' : 'all';
+      $('modalBody').querySelectorAll('[data-toll-filter]').forEach((b) => {
+        const on = b.dataset.tollFilter === tollModalFilter_;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      renderTollModalRows_();
+      const sheet = $('modalBackdrop').querySelector('.modal-sheet');
+      if (sheet) sheet.scrollTop = 0;
+    });
+  });
+  renderTollModalRows_();
+}
+
 function renderTabFuel() {
   const fm = state.fuelMetrics;
   const sp = state.spendSummary;
@@ -367,6 +529,16 @@ function renderTabFuel() {
   renderFuelEconomyChart($('fuelEconomyChart'), fm.points);
   renderFuelPriceCard_();
   renderCategorySpendChart($('categorySpendChart'), sp);
+  // v14: 카테고리별 지출의 '통행료' 행 탭 → 고속도로 주행 기록 모달
+  const tollSpendRow = $('categorySpendChart').querySelector('[data-spend-cat="통행료"]');
+  if (tollSpendRow) {
+    const openToll = () => openTollModal_();
+    tollSpendRow.addEventListener('click', openToll);
+    tollSpendRow.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openToll(); }
+    });
+  }
+  renderTollCard_();
 
   // Category filter chips (dynamic categories from Sheet supported)
   const cats = ['전체', ...collectCategories(DEFAULT_CATEGORIES, state.records)];
@@ -1042,6 +1214,7 @@ function renderRecentLogs() {
   for (const r of state.records || []) {
     if (!isActiveRecord(r)) continue;
     if (String(r.category || '').trim() === '주유') continue;
+    if (isTollRecord_(r)) continue; // v14: 통행료는 1탭 '고속도로 주행 기록' 전담
     items.push({
       ts: `${r.date || ''} 00:00`,
       kind: 'record',
@@ -2349,7 +2522,12 @@ function openRecordModal(existing = null) {
   };
 
   const catOptions = cats.map((c) => `<option value="${esc(c)}" ${c === rec.category ? 'selected' : ''}>${esc(c)}</option>`).join('');
-  const partOptions = ['<option value="">(연결 없음)</option>', ...state.cycles.map((c) =>
+  // 교환주기에 없는 기존 part_code(예: Muse 수집품 'TOLL')는 수정 저장 시 유실되지 않게 그대로 보존한다
+  const cycleCodes = new Set(state.cycles.map((c) => c.part_code));
+  const orphanPartOption = rec.part_code && !cycleCodes.has(rec.part_code)
+    ? `<option value="${esc(rec.part_code)}" selected>${esc(rec.part_code)} (연결된 주기 없음)</option>`
+    : '';
+  const partOptions = ['<option value="">(연결 없음)</option>', orphanPartOption, ...state.cycles.map((c) =>
     `<option value="${esc(c.part_code)}" ${c.part_code === rec.part_code ? 'selected' : ''}>${esc(c.name)} (${esc(c.part_code)})</option>`
   )].join('');
 
@@ -2523,6 +2701,7 @@ function openRecordModal(existing = null) {
       after_pct: cat === '주유' ? toNumberOrNull($('fAfterPct').value) : null,
       is_full: cat === '주유' ? $('fIsFull').checked : false,
       vendor: $('fVendor').value.trim(),
+      place: existing?.place || '', // 통행료 출구 등 시트 부가 필드 보존 (GAS 기록 열에는 없음)
       memo: $('fMemo').value.trim(),
       source: existing?.source || 'pwa',
       recall_id: $('fRecallId').value.trim(),
@@ -3375,6 +3554,9 @@ async function boot() {
   });
   if ($('btnAllCollectedData')) {
     $('btnAllCollectedData').addEventListener('click', () => openAllCollectedDataModal_('all'));
+  }
+  if ($('btnAllTolls')) {
+    $('btnAllTolls').addEventListener('click', () => openTollModal_('all'));
   }
 
   // Wire navigation & global controls
