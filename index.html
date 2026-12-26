@@ -74,10 +74,16 @@
         <div id="fuelEconomyChart" class="chart-wrap"></div>
       </div>
 
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">최근 주유 단가 · 금액</h2>
-          <span class="card-sub num" id="priceRangeSub">-</span>
+      <div class="card" id="fuelPriceCard">
+        <div class="card-header fuel-price-head">
+          <div class="fuel-price-head-main">
+            <h2 class="card-title" id="fuelPriceTitle">최근 주유 단가</h2>
+            <span class="card-sub num" id="priceRangeSub">-</span>
+          </div>
+          <div class="seg-mini" id="fuelPriceToggle" role="tablist" aria-label="주유 그래프 전환">
+            <button type="button" class="active" data-price-mode="unitPrice" role="tab" aria-selected="true" aria-controls="unitPriceChart">주유단가</button>
+            <button type="button" data-price-mode="amount" role="tab" aria-selected="false" aria-controls="unitPriceChart">주유금액</button>
+          </div>
         </div>
         <div id="unitPriceChart" class="chart-wrap"></div>
       </div>
@@ -168,14 +174,6 @@
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">OBD 분석 요약</h2>
-          <span class="card-sub num" id="obdAnalysisMeta"></span>
-        </div>
-        <div id="obdAnalysisSummary"></div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
           <h2 class="card-title">최근 정비 · OBD 로그</h2>
           <span class="card-sub num" id="recentLogsCount"></span>
         </div>
@@ -215,6 +213,14 @@
 
     <!-- TAB 4: OBD -->
     <section id="tab-obd" class="tab-panel">
+      <div class="card" id="obdAnalysisCard">
+        <div class="card-header">
+          <h2 class="card-title">OBD 데이터 분석</h2>
+          <span class="card-sub num" id="obdAnalysisMeta"></span>
+        </div>
+        <div id="obdAnalysisSummary"></div>
+      </div>
+
       <div class="obd-action-card">
         <div class="obd-action-title">주행요약 파일 가져오기</div>
         <input type="file" id="tripJsonFile" accept=".json,application/json" multiple class="file-input-native hidden">

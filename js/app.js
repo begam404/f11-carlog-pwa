@@ -28,7 +28,7 @@ import {
 } from './calc.js';
 import {
   renderFuelEconomyChart,
-  renderUnitPriceChart,
+  renderFuelPriceChart,
   renderCategorySpendChart
 } from './charts.js';
 import { buildSeedData } from './seed.js';
@@ -73,6 +73,7 @@ const state = {
   qrTrips: [],
   activeTab: 'fuel',
   activeSubTab: 'periodic',
+  fuelPriceMode: 'unitPrice', // Tab 1 주유 그래프: 'unitPrice'(원/L, 기본) | 'amount'(원)
   selectedCategory: '전체',
   searchQuery: '',
   pendingCount: 0,
@@ -275,6 +276,57 @@ function renderHeader() {
   }
 }
 
+const FUEL_PRICE_MODE_LS_KEY = 'f11_fuel_price_mode';
+const FUEL_PRICE_MODES = ['unitPrice', 'amount'];
+
+function loadFuelPriceMode_() {
+  try {
+    const saved = localStorage.getItem(FUEL_PRICE_MODE_LS_KEY);
+    return FUEL_PRICE_MODES.includes(saved) ? saved : 'unitPrice';
+  } catch {
+    return 'unitPrice';
+  }
+}
+
+function saveFuelPriceMode_(mode) {
+  try { localStorage.setItem(FUEL_PRICE_MODE_LS_KEY, mode); } catch { /* 저장소 불가 시 기본값 유지 */ }
+}
+
+/** Tab 1 주유단가 ↔ 주유금액 전환 */
+function setFuelPriceMode_(mode) {
+  const next = FUEL_PRICE_MODES.includes(mode) ? mode : 'unitPrice';
+  if (state.fuelPriceMode === next) return;
+  state.fuelPriceMode = next;
+  saveFuelPriceMode_(next);
+  renderFuelPriceCard_();
+}
+
+/** Tab 1 단가/금액 그래프 카드만 다시 그린다 (전체 목록 재렌더 없이). */
+function renderFuelPriceCard_() {
+  const fm = state.fuelMetrics || { points: [] };
+  const mode = state.fuelPriceMode === 'amount' ? 'amount' : 'unitPrice';
+  const plotted = (fm.points || []).filter((p) => p.unit_price !== null && p.unit_price !== undefined && Number(p.unit_price) > 0).slice(-6);
+
+  $('fuelPriceTitle').textContent = mode === 'amount' ? '최근 주유 금액' : '최근 주유 단가';
+  document.querySelectorAll('#fuelPriceToggle [data-price-mode]').forEach((btn) => {
+    const active = btn.dataset.priceMode === mode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+
+  if (plotted.length === 0) {
+    $('priceRangeSub').textContent = '-';
+  } else if (mode === 'amount') {
+    const total = plotted.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    $('priceRangeSub').textContent = `최근 ${plotted.length}회 · 합계 ${formatKRW(total)}`;
+  } else {
+    const prices = plotted.map((p) => Number(p.unit_price));
+    $('priceRangeSub').textContent = `최근 ${plotted.length}회 · ${formatNumber(Math.min(...prices))} ~ ${formatNumber(Math.max(...prices))}원/L`;
+  }
+
+  renderFuelPriceChart($('unitPriceChart'), fm.points || [], mode);
+}
+
 function renderTabFuel() {
   const fm = state.fuelMetrics;
   const sp = state.spendSummary;
@@ -309,13 +361,10 @@ function renderTabFuel() {
   const effCount = fm.points.filter((p) => p.kmPerL !== null).length;
   $('fuelFormulaSub').textContent = effCount ? `최근 ${Math.min(6, effCount)}회 주유` : '-';
 
-  $('priceRangeSub').textContent = fm.summary.minPrice !== null
-    ? `${formatNumber(fm.summary.minPrice)} ~ ${formatNumber(fm.summary.maxPrice)}원/L`
-    : '-';
   $('zeroCostNote').textContent = sp.zeroCostCount ? `무상/리콜 0원 ${sp.zeroCostCount}건 포함` : '';
 
   renderFuelEconomyChart($('fuelEconomyChart'), fm.points);
-  renderUnitPriceChart($('unitPriceChart'), fm.points);
+  renderFuelPriceCard_();
   renderCategorySpendChart($('categorySpendChart'), sp);
 
   // Category filter chips (dynamic categories from Sheet supported)
@@ -696,66 +745,292 @@ function renderNotableLogs() {
   `).join('');
 }
 
+/* -------------------------------------------------------------------------- */
+/* OBD 데이터 분석 (Tab 4) — 실주행 기준 자동 진단 (v12)                         */
+/*   - 시동 전 대기/ACC(저전압·부스트 0·온도 변화 0) 행은 분석에서 자동 제외      */
+/*   - 배터리 · DPF 재생 · 온도 이상치 3행 + 제외 노이즈 요약                     */
+/*   - 0 이모지 · 기존 토큰/배지 · 행 탭 → 해당 스캔 상세 모달                    */
+/* -------------------------------------------------------------------------- */
+
+function scanRawObj_(scan) {
+  if (!scan) return {};
+  if (scan.raw && typeof scan.raw === 'object') return scan.raw;
+  const rj = scan.raw_json;
+  if (!rj) return {};
+  if (typeof rj === 'object') return rj;
+  try {
+    const parsed = JSON.parse(String(rj));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** 스캔 행(문자열·숫자)과 raw_json 보존 필드에서 수치를 찾는다. */
+function scanNum_(scan, keys) {
+  if (!scan) return null;
+  for (const k of keys) {
+    const v = scan[k];
+    if (v !== undefined && v !== null && v !== '') {
+      const n = toNumberOrNull(v);
+      if (n !== null) return n;
+    }
+  }
+  const raw = scanRawObj_(scan);
+  for (const k of keys) {
+    const v = raw[k];
+    if (v !== undefined && v !== null && v !== '') {
+      const n = toNumberOrNull(v);
+      if (n !== null) return n;
+    }
+  }
+  return null;
+}
+
+/** KST 정규화 'YYYY-MM-DD HH:MM' (정렬·비교용 — '8:19' 같은 한 자리 시각도 정규화) */
+function kstStamp_(scan) {
+  return formatKstTimestamp_(scanStamp_(scan));
+}
+
+/** '2026-12-25 17:28' → '12.25 17:28' */
+function shortKst_(stamp) {
+  const m = /^\d{4}-(\d{2})-(\d{2}) (\d{2}:\d{2})$/.exec(String(stamp || ''));
+  return m ? `${m[1]}.${m[2]} ${m[3]}` : (stamp || '시각 미기록');
+}
+
+function fmtTempNum_(n) {
+  return String(Math.round(n * 10) / 10);
+}
+
+/**
+ * 시동 전 대기/ACC 기록 판별 (엔진 정지·충전 전 저전압, 부스트·온도·배기온 변화 없음).
+ * battery_v < 12.7V · boost_bar <= 0.03 bar · (냉각수 - 시작냉각수) <= 2°C · 배기온 <= 30°C(또는 결측).
+ */
+function isIdleAccScan_(scan) {
+  const bv = scanNum_(scan, ['battery_v', 'avg_batt_v']);
+  const boost = scanNum_(scan, ['boost_bar', 'max_boost_bar', 'last_boost_bar']);
+  if (bv === null || boost === null) return false;
+  const clt = scanNum_(scan, ['coolant_c', 'max_clt_c']);
+  const startClt = scanNum_(scan, ['start_clt_c']);
+  const cltDelta = (clt !== null && startClt !== null) ? clt - startClt : 0;
+  const egt = scanNum_(scan, ['max_egt_c', 'egt_pre_dpf_c']);
+  const egtQuiet = egt === null || egt <= 30;
+  return bv < 12.7 && boost <= 0.03 && cltDelta <= 2 && egtQuiet;
+}
+
+function findScanByTx_(tx) {
+  const key = String(tx || '');
+  if (!key) return null;
+  return (state.obdScans || []).find((s) => String(s.tx_id || s.scan_id || '') === key) || null;
+}
+
+const OBD_INSIGHT_STATUS = {
+  ok: { label: '정상', cls: 'emerald' },
+  watch: { label: '관찰', cls: 'amber' },
+  check: { label: '확인', cls: 'rose' }
+};
+
+/** OBD 스캔 → 배터리 · DPF 재생 · 온도 이상치 + 제외 노이즈 요약 */
+function analyzeObdScans_(allScans) {
+  const entries = (allScans || []).filter(Boolean)
+    .map((s) => ({ s, ts: kstStamp_(s) }))
+    .sort((a, b) => a.ts.localeCompare(b.ts));
+  const driving = [];
+  const idle = [];
+  for (const e of entries) (isIdleAccScan_(e.s) ? idle : driving).push(e);
+
+  // ── 배터리 ───────────────────────────────────────────────────────────────
+  const battVals = [];
+  let lowBatt = null; // { e, minV, soc }
+  for (const e of driving) {
+    const bv = scanNum_(e.s, ['battery_v', 'avg_batt_v']);
+    if (bv !== null) battVals.push(bv);
+    const mb = scanNum_(e.s, ['min_batt_v']);
+    const minV = mb !== null ? mb : bv;
+    if (minV !== null && (!lowBatt || minV < lowBatt.minV)) {
+      lowBatt = { e, minV, soc: scanNum_(e.s, ['battery_soc_pct']) };
+    }
+  }
+  const battAvg = battVals.length ? battVals.reduce((a, b) => a + b, 0) / battVals.length : null;
+  let battStatus = 'ok';
+  if (lowBatt) {
+    const lowSoc = lowBatt.soc;
+    if (lowBatt.minV < 10.0 || (lowSoc !== null && lowSoc < 60)) battStatus = 'check';
+    else if (lowBatt.minV < 11.0 || (lowSoc !== null && lowSoc < 80)) battStatus = 'watch';
+  }
+  const battValue = driving.length
+    ? ([
+      battAvg !== null ? `평균 ${battAvg.toFixed(1)}V` : null,
+      lowBatt ? `최저 ${lowBatt.minV.toFixed(1)}V` : null
+    ].filter(Boolean).join(' · ') || '-')
+    : '실주행 기록 없음';
+  const battSub = lowBatt
+    ? `${shortKst_(lowBatt.e.ts)}${lowBatt.soc !== null ? ` · SOC ${lowBatt.soc}%` : ''}${lowBatt.minV < 11.0 ? ' · 시동 강하' : ''}`
+    : '';
+
+  // ── DPF 재생 ─────────────────────────────────────────────────────────────
+  let latestSoot = null; // { soot, e }
+  let prevSoot = null;
+  let regen = null; // { from, to, egt, e }
+  let latestAsh = null;
+  let latestIdleDiffp = null;
+  let negDiffpCount = 0;
+  for (const e of entries) {
+    const soot = scanNum_(e.s, ['dpf_soot_g', 'dpf_soot']);
+    if (soot !== null) {
+      if (prevSoot && prevSoot.soot - soot >= 5) {
+        const egt = scanNum_(e.s, ['max_egt_c', 'egt_pre_dpf_c']);
+        if ((egt !== null && egt >= 450) || prevSoot.soot >= 25) {
+          regen = { from: prevSoot.soot, to: soot, egt, e };
+        }
+      }
+      prevSoot = { soot, e };
+      latestSoot = { soot, e };
+    }
+    const ash = scanNum_(e.s, ['dpf_ash_g']);
+    if (ash !== null) latestAsh = ash;
+    const idleDiffp = scanNum_(e.s, ['diffp_idle_hpa']);
+    if (idleDiffp !== null) latestIdleDiffp = idleDiffp;
+  }
+  for (const e of driving) {
+    const idleDiffp = scanNum_(e.s, ['diffp_idle_hpa']);
+    if (idleDiffp !== null && idleDiffp < -1) negDiffpCount += 1;
+  }
+  let dpfStatus = 'ok';
+  if (latestSoot) {
+    if (latestSoot.soot >= 35) dpfStatus = 'check';
+    else if (latestSoot.soot >= 30) dpfStatus = 'watch';
+  }
+  const dpfValue = latestSoot
+    ? `수트 ${latestSoot.soot.toFixed(2)}g${latestAsh !== null ? ` · 애쉬 ${latestAsh.toFixed(2)}g` : ''}`
+    : 'DPF 수트 데이터 없음';
+  let dpfSub = '';
+  if (regen) {
+    dpfSub = `재생 감지 · ${regen.from.toFixed(2)} → ${regen.to.toFixed(2)}g${regen.egt !== null ? ` · ${Math.round(regen.egt)}°C` : ''} · ${shortKst_(regen.e.ts)}`;
+  } else if (latestSoot) {
+    dpfSub = `최신 측정 ${shortKst_(latestSoot.e.ts)}${latestSoot.soot >= 30 ? ' · 재생 대기' : ''}`;
+  }
+  const dpfNote = latestIdleDiffp !== null
+    ? `공회전 차압 ${latestIdleDiffp} hPa${latestIdleDiffp < 0 ? ' · 음수 = 센서 오프셋' : ''}`
+    : '';
+  const dpfScan = regen ? regen.e.s : (latestSoot ? latestSoot.e.s : null);
+
+  // ── 온도 이상치 (실주행 기준) ──────────────────────────────────────────────
+  const tempEvents = [];
+  let peakTemp = { clt: null, oil: null, atf: null };
+  const bump = (cur, v) => (v !== null && (cur === null || v > cur) ? v : cur);
+  for (const e of driving) {
+    const clt = scanNum_(e.s, ['max_clt_c', 'coolant_c']);
+    const oil = scanNum_(e.s, ['max_eoil_c', 'engine_oil_c', 'oil_c']);
+    const atf = scanNum_(e.s, ['max_atf_c', 'atf_c', 'egs_oil_c']);
+    peakTemp = { clt: bump(peakTemp.clt, clt), oil: bump(peakTemp.oil, oil), atf: bump(peakTemp.atf, atf) };
+    const hits = [clt, oil, atf].filter((v) => v !== null && v >= 100);
+    if (hits.length) tempEvents.push({ e, clt, oil, atf, peak: Math.max(...hits) });
+  }
+  const peakEvent = tempEvents.reduce((acc, ev) => (!acc || ev.peak > acc.peak ? ev : acc), null);
+  let tempStatus = 'ok';
+  if (peakEvent) tempStatus = peakEvent.peak >= 110 ? 'check' : 'watch';
+  const tempValue = peakEvent
+    ? `100°C 돌파 ${tempEvents.length}건`
+    : (driving.length ? '100°C 돌파 없음' : '실주행 기록 없음');
+  const tempParts = (o) => [
+    o.clt !== null ? `냉각 ${fmtTempNum_(o.clt)}` : null,
+    o.oil !== null ? `오일 ${fmtTempNum_(o.oil)}` : null,
+    o.atf !== null ? `ATF ${fmtTempNum_(o.atf)}` : null
+  ].filter(Boolean).join(' / ');
+  let tempSub = '';
+  if (peakEvent) tempSub = `${shortKst_(peakEvent.e.ts)} · ${tempParts(peakEvent)}°C`;
+  else if (driving.length && (peakTemp.clt !== null || peakTemp.oil !== null || peakTemp.atf !== null)) {
+    tempSub = `최고 ${tempParts(peakTemp)}°C`;
+  }
+  const tempScan = peakEvent ? peakEvent.e.s : null;
+
+  const insights = [
+    {
+      key: 'battery',
+      title: '배터리',
+      status: battStatus,
+      value: battValue,
+      sub: battSub,
+      scan: lowBatt ? lowBatt.e.s : null
+    },
+    {
+      key: 'dpf',
+      title: 'DPF 재생',
+      status: dpfStatus,
+      value: dpfValue,
+      sub: dpfSub,
+      note: dpfNote,
+      scan: dpfScan
+    },
+    {
+      key: 'temp',
+      title: '온도 이상치',
+      status: tempStatus,
+      value: tempValue,
+      sub: tempSub,
+      scan: tempScan
+    }
+  ];
+
+  const noiseNote = negDiffpCount > 0
+    ? `음수 차압 ${negDiffpCount}건은 센서 오프셋으로 분석에서 자동 제외`
+    : '';
+
+  return {
+    total: entries.length,
+    drivingCount: driving.length,
+    idleCount: idle.length,
+    negDiffpCount,
+    insights,
+    noiseNote
+  };
+}
+
 function renderObdAnalysisSummary() {
-  const scans = [...(state.obdScans || [])].sort((a, b) => scanStamp_(b).localeCompare(scanStamp_(a)));
-  if (!scans.length) {
+  const all = state.obdScans || [];
+  if (!all.length) {
     $('obdAnalysisMeta').textContent = '0건';
-    $('obdAnalysisSummary').innerHTML = '<div class="empty-state">OBD 로그가 쌓이면 자동 분석됩니다.</div>';
+    $('obdAnalysisSummary').innerHTML = '<div class="empty-state">OBD 로그가 쌓이면 실주행 기준으로 자동 분석됩니다.</div>';
     return;
   }
-  const batt = [];
-  const clt = [];
-  const oil = [];
-  const atf = [];
-  const battSeq = [];
-  let dtcCodes = 0;
-  for (const s of scans) {
-    const bv = toNumberOrNull(s.battery_v);
-    const mbv = toNumberOrNull(s.min_batt_v);
-    if (bv !== null) batt.push(bv);
-    if (mbv !== null) batt.push(mbv);
-    if (bv !== null || mbv !== null) battSeq.push(bv ?? mbv);
-    const cv = [toNumberOrNull(s.coolant_c), toNumberOrNull(s.max_clt_c)].filter((v) => v !== null);
-    if (cv.length) clt.push(Math.max(...cv));
-    const ov = [toNumberOrNull(s.engine_oil_c), toNumberOrNull(s.max_eoil_c)].filter((v) => v !== null);
-    if (ov.length) oil.push(Math.max(...ov));
-    const av = [toNumberOrNull(s.egs_oil_c), toNumberOrNull(s.max_atf_c)].filter((v) => v !== null);
-    if (av.length) atf.push(Math.max(...av));
-    dtcCodes += String(s.dtc_stored || '').split(',').filter((x) => x.trim()).length;
-    dtcCodes += String(s.dtc_pending || '').split(',').filter((x) => x.trim()).length;
-  }
-  const avg = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
-  const max = (arr) => (arr.length ? Math.max(...arr) : null);
-  const battAvg = avg(batt);
-  const cltMax = max(clt);
-  const oilMax = max(oil);
-  const atfMax = max(atf);
-  const cells = [
-    ['평균 배터리', battAvg !== null ? `${battAvg.toFixed(1)} V` : '-', battAvg !== null && battAvg < 12.0 ? 'amber' : 'emerald'],
-    ['최고 냉각수', cltMax !== null ? `${cltMax} °C` : '-', cltMax !== null && cltMax > 104 ? 'amber' : ''],
-    ['최고 엔진오일', oilMax !== null ? `${oilMax} °C` : '-', oilMax !== null && oilMax > 130 ? 'amber' : ''],
-    ['최고 미션오일', atfMax !== null ? `${atfMax} °C` : '-', atfMax !== null && atfMax > 110 ? 'amber' : ''],
-    ['DTC', dtcCodes ? `${dtcCodes}건` : '0건', dtcCodes ? 'rose' : 'emerald'],
-    ['분석 스캔', `${scans.length}건`, '']
-  ];
-  let trend = 'OBD 자동 집계';
-  if (battSeq.length >= 2) {
-    const diff = battSeq[0] - battSeq[1];
-    trend = `배터리 전압 ${diff >= 0 ? '상승' : '하락'} (${battSeq[1].toFixed(1)} → ${battSeq[0].toFixed(1)} V)`;
-  }
-  const latest = scanStamp_(scans[0]);
-  $('obdAnalysisMeta').textContent = `최근 ${latest ? latest.slice(5, 10).replace('-', '.') : '시각 미기록'} · ${scans.length}건`;
-  $('obdAnalysisSummary').innerHTML = `
-    <div class="analysis-grid">
-      ${cells.map(([l, v, cls]) => `
-        <div class="analysis-cell">
-          <div class="analysis-label">${esc(l)}</div>
-          <div class="analysis-val ${cls}">${esc(v)}</div>
+  const a = analyzeObdScans_(all);
+  $('obdAnalysisMeta').textContent = `전체 ${a.total}건`;
+  const rowsHtml = a.insights.map((it) => {
+    const tx = it.scan ? String(it.scan.tx_id || it.scan.scan_id || '') : '';
+    const st = OBD_INSIGHT_STATUS[it.status] || OBD_INSIGHT_STATUS.ok;
+    const cls = tx ? 'obd-insight tappable' : 'obd-insight';
+    const tapAttrs = tx
+      ? ` role="button" tabindex="0" data-insight-tx="${esc(tx)}" aria-label="${esc(it.title)} 상세 보기"`
+      : '';
+    return `
+      <div class="${cls}"${tapAttrs}>
+        <div class="obd-insight-head">
+          <span class="obd-insight-title">${esc(it.title)}</span>
+          <span class="obd-insight-side">
+            <span class="badge ${st.cls}">${esc(st.label)}</span>
+            ${tx ? ICON_CHEVRON : ''}
+          </span>
         </div>
-      `).join('')}
-    </div>
-    <div class="analysis-trend">${esc(trend)}</div>
+        <div class="obd-insight-val num">${esc(it.value)}</div>
+        ${it.sub ? `<div class="obd-insight-sub num">${esc(it.sub)}</div>` : ''}
+        ${it.note ? `<div class="obd-insight-note num">${esc(it.note)}</div>` : ''}
+      </div>`;
+  }).join('');
+  $('obdAnalysisSummary').innerHTML = `
+    <div class="analysis-note num">실주행 ${a.drivingCount}건 기준 · 대기/ACC ${a.idleCount}건 제외</div>
+    <div class="obd-insight-list">${rowsHtml}</div>
+    ${a.noiseNote ? `<div class="analysis-noise num">${esc(a.noiseNote)}</div>` : ''}
   `;
+  $('obdAnalysisSummary').querySelectorAll('.obd-insight[data-insight-tx]').forEach((el) => {
+    const scan = findScanByTx_(el.dataset.insightTx);
+    if (!scan) return;
+    const open = () => openObdScanDetailModal_(scan);
+    el.addEventListener('click', open);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+    });
+  });
 }
 
 function renderRecentLogs() {
@@ -802,7 +1077,6 @@ function renderRecentLogs() {
 
 function renderTabCycles() {
   renderNotableLogs();
-  renderObdAnalysisSummary();
   renderRecentLogs();
   const cs = state.cycleStatuses;
   document.querySelectorAll('[data-subtab]').forEach((b) => {
@@ -911,6 +1185,7 @@ function renderObdResult(scan) {
 }
 
 function renderTabObd() {
+  renderObdAnalysisSummary();
   renderObdResult(state.lastScan);
   $('obdHistoryCount').textContent = `${state.obdScans.length}건`;
   const list = [...state.obdScans].sort((a, b) => scanStamp_(b).localeCompare(scanStamp_(a)));
@@ -2868,6 +3143,12 @@ async function boot() {
   state.syncStatus = isGasConfigured(state.settings)
     ? (state.pendingCount > 0 ? 'pending' : 'online')
     : 'demo';
+
+  // Tab 1 주유단가 ↔ 주유금액 전환 (localStorage 기억, 기본 주유단가)
+  state.fuelPriceMode = loadFuelPriceMode_();
+  document.querySelectorAll('#fuelPriceToggle [data-price-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => setFuelPriceMode_(btn.dataset.priceMode));
+  });
 
   // Wire navigation & global controls
   document.querySelectorAll('.nav-btn').forEach((btn) => {

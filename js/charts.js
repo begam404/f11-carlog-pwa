@@ -19,10 +19,13 @@ function compactWon(n) {
   const v = Number(n) || 0;
   if (v >= 10000) {
     const man = v / 10000;
-    const txt = man >= 10 ? man.toFixed(0) : man.toFixed(1).replace(/\.0$/, '');
-    return `${txt}만`;
+    return `${man.toFixed(1).replace(/\.0$/, '')}만`;
   }
   return formatNumber(v);
+}
+
+function chartFootHtml(parts) {
+  return `<div class="chart-foot num">${parts.join('<span class="sep">·</span>')}</div>`;
 }
 
 /**
@@ -103,14 +106,109 @@ export function renderFuelEconomyChart(container, fuelPoints) {
 }
 
 /**
- * 최근 주유 단가·금액 — Tesla minimal cockpit 세로 막대.
- * 막대 높이 = 주유 금액, 위: 금액(7.5만), 아래: 단가(1,580원) → 날짜 별도 줄(겹침 없음).
- * 최신 1건만 테슬라 블루(#3E6AE1).
+ * 최근 주유 단가 추이 — Tesla minimal cockpit 라인·영역 차트 (기본 모드, 원/L).
+ * Y축은 최근 6회 값의 min~max에 여유를 둔 구간으로 확대해 10~100원/L 변동도 선명하게 보인다.
+ * 이전 점은 그레이, 최신 1건만 테슬라 블루(#3E6AE1)로 강조.
  */
 export function renderUnitPriceChart(container, fuelPoints) {
-  const pts = (fuelPoints || []).filter((p) => p.unit_price !== null && p.unit_price > 0).slice(-6);
+  const pts = (fuelPoints || []).filter((p) => p.unit_price !== null && p.unit_price !== undefined && Number(p.unit_price) > 0).slice(-6);
   if (pts.length === 0) {
     container.innerHTML = '<div class="empty-state">주유 단가 데이터가 없습니다.</div>';
+    return;
+  }
+
+  const W = 360;
+  const H = 156; // 1탭 첫 화면(390×844)에서 FAB에 가리지 않도록 컴팩트하게
+  const padL = 40;
+  const padR = 14;
+  const padT = 28;
+  const padB = 30;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const vals = pts.map((p) => Number(p.unit_price));
+  const rawMin = Math.min(...vals);
+  const rawMax = Math.max(...vals);
+  const spread = rawMax - rawMin;
+  const margin = Math.max(10, spread * 0.35);
+  const step = spread > 200 ? 50 : (spread > 60 ? 20 : 10);
+  const lo = Math.floor((rawMin - margin) / step) * step;
+  let hi = Math.ceil((rawMax + margin) / step) * step;
+  if (hi - lo < step * 2) hi = lo + step * 2;
+  const span = hi - lo;
+  const mid = lo + span / 2;
+
+  const yAt = (v) => padT + ((hi - v) / span) * plotH;
+  const slot = plotW / pts.length;
+  const cxAt = (i) => padL + slot * i + slot / 2;
+  const yHi = yAt(hi);
+  const yMid = yAt(mid);
+  const yBase = yAt(lo);
+  const font = "'Pretendard', -apple-system, sans-serif";
+
+  const coords = pts.map((p, i) => ({ x: cxAt(i), y: yAt(Number(p.unit_price)), p }));
+  const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'}${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+  const areaPath = `${linePath} L${coords[coords.length - 1].x.toFixed(1)} ${yBase.toFixed(1)} L${coords[0].x.toFixed(1)} ${yBase.toFixed(1)} Z`;
+
+  const dotsSvg = coords.map((c, i) => {
+    const isLatest = i === coords.length - 1;
+    const val = Number(c.p.unit_price);
+    const labelY = Math.max(11, c.y - 9);
+    const dateFill = isLatest ? '#8E8E93' : '#6E6E73';
+    const dot = isLatest
+      ? `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="8" fill="#3E6AE1" fill-opacity="0.18"/>
+         <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="4" fill="#5A82F2" stroke="#3E6AE1" stroke-width="1"/>`
+      : `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3" fill="#111111" stroke="#6E6E73" stroke-width="1.5"/>`;
+    return `
+      ${dot}
+      <text x="${c.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" fill="${isLatest ? '#F5F5F5' : '#9A9AA1'}" font-size="${isLatest ? '12' : '11.5'}" font-weight="${isLatest ? '600' : '500'}" font-family="${font}">${formatNumber(val)}</text>
+      <text x="${c.x.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="${dateFill}" font-size="${isLatest ? '11' : '10.5'}" font-weight="500" font-family="${font}">${escapeXml(shortDate(c.p.date))}</text>
+    `;
+  }).join('');
+
+  const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const latest = vals[vals.length - 1];
+  const foot = [
+    `최신 <strong>${formatNumber(latest)}원/L</strong>`,
+    `평균 <strong>${formatNumber(Math.round(avg))}원/L</strong>`
+  ];
+  if (vals.length >= 2) {
+    const d = Math.round(latest - vals[vals.length - 2]);
+    foot.push(`전회 <strong>${d > 0 ? '+' : ''}${formatNumber(d)}원</strong>`);
+  }
+
+  container.innerHTML = `
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="최근 주유 단가 추이 (원/L, Y축 확대)">
+      <defs>
+        <linearGradient id="c1-price-area" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#3E6AE1" stop-opacity="0.24"/>
+          <stop offset="100%" stop-color="#3E6AE1" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <line x1="${padL}" y1="${yHi.toFixed(1)}" x2="${W - padR}" y2="${yHi.toFixed(1)}" stroke="#1F1F23" stroke-width="1" stroke-dasharray="2 3"/>
+      <line x1="${padL}" y1="${yMid.toFixed(1)}" x2="${W - padR}" y2="${yMid.toFixed(1)}" stroke="#1F1F23" stroke-width="1" stroke-dasharray="2 3"/>
+      <line x1="${padL}" y1="${yBase.toFixed(1)}" x2="${W - padR}" y2="${yBase.toFixed(1)}" stroke="#262626" stroke-width="1"/>
+      <text x="${padL - 6}" y="${(yHi + 3.5).toFixed(1)}" text-anchor="end" fill="#5C5C60" font-size="10.5" font-family="${font}">${formatNumber(hi)}</text>
+      <text x="${padL - 6}" y="${(yMid + 3.5).toFixed(1)}" text-anchor="end" fill="#5C5C60" font-size="10.5" font-family="${font}">${formatNumber(mid)}</text>
+      <text x="${padL - 6}" y="${(yBase + 3.5).toFixed(1)}" text-anchor="end" fill="#5C5C60" font-size="10.5" font-family="${font}">${formatNumber(lo)}</text>
+      <text x="${padL - 6}" y="${(padT - 11).toFixed(1)}" text-anchor="end" fill="#5C5C60" font-size="9.5" font-family="${font}">원/L</text>
+      <path d="${areaPath}" fill="url(#c1-price-area)"/>
+      <path d="${linePath}" fill="none" stroke="#3E6AE1" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      ${dotsSvg}
+    </svg>
+    ${chartFootHtml(foot)}
+  `;
+}
+
+/**
+ * 최근 주유 금액 — Tesla minimal cockpit 세로 막대 (보조 모드, 원).
+ * 막대 높이 = 주유 금액, 위: 금액(10.1만), 아래: 단가(1,772원) → 날짜 별도 줄(겹침 없음).
+ * 최신 1건만 테슬라 블루(#3E6AE1).
+ */
+export function renderFuelAmountChart(container, fuelPoints) {
+  const pts = (fuelPoints || []).filter((p) => p.unit_price !== null && p.unit_price > 0).slice(-6);
+  if (pts.length === 0) {
+    container.innerHTML = '<div class="empty-state">주유 금액 데이터가 없습니다.</div>';
     return;
   }
 
@@ -122,7 +220,7 @@ export function renderUnitPriceChart(container, fuelPoints) {
     const amt = Number(p.amount) || 0;
     const h = Math.max(4, Math.round((amt / maxAmt) * 100));
     return `
-      <div class="price-col${isLatest ? ' latest' : ''}" title="${escapeXml(`${p.date} · ${formatNumber(p.unit_price)}원/L · ${formatKRW(p.amount)}`)}">
+      <div class="price-col${isLatest ? ' latest' : ''}" title="${escapeXml(`${p.date} · ${formatKRW(p.amount)} · ${formatNumber(p.unit_price)}원/L`)}">
         <div class="price-amt">${escapeXml(compactWon(p.amount))}</div>
         <div class="price-track">
           <div class="price-bar" style="height:${h}%"></div>
@@ -133,7 +231,22 @@ export function renderUnitPriceChart(container, fuelPoints) {
     `;
   }).join('');
 
-  container.innerHTML = `<div class="price-chart" role="img" aria-label="최근 주유 단가와 금액">${cols}</div>`;
+  const total = amounts.reduce((a, b) => a + b, 0);
+  const avg = total / amounts.length;
+  const latest = amounts[amounts.length - 1];
+  const foot = [
+    `최신 <strong>${formatKRW(latest)}</strong>`,
+    `평균 <strong>${formatKRW(avg)}</strong>`,
+    `합계 <strong>${formatKRW(total)}</strong>`
+  ];
+
+  container.innerHTML = `<div class="price-chart" role="img" aria-label="최근 주유 금액">${cols}</div>${chartFootHtml(foot)}`;
+}
+
+/** Tab 1 주유 그래프 전환 — unitPrice(기본, 원/L) | amount(원). */
+export function renderFuelPriceChart(container, fuelPoints, mode = 'unitPrice') {
+  if (mode === 'amount') return renderFuelAmountChart(container, fuelPoints);
+  return renderUnitPriceChart(container, fuelPoints);
 }
 
 export function renderCategorySpendChart(container, spendSummary) {
