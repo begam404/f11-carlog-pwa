@@ -832,7 +832,7 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   overflow: hidden;
   margin-bottom: 10px;
 }
-.qr-video { display: block; width: 100%; aspect-ratio: 1 / 1; object-fit: cover; background: #000000; }
+.qr-video { display: block; width: 100%; height: auto; aspect-ratio: 1 / 1; min-height: 220px; object-fit: cover; background: #000000; position: relative; z-index: 1; }
 .qr-status-box {
   background: var(--panel-2);
   border: 1px solid var(--border);

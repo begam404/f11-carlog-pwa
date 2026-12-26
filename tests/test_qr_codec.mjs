@@ -23,7 +23,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as q from '../js/qr-codec.js';
-import { QrTripCollector, isBarcodeDetectorSupported, decodeQrFromImageData, buildQrGalleryAttempts, decodeQrFromImageFile } from '../js/qr-scanner.js';
+import { QrTripCollector, QrCameraScanner, isBarcodeDetectorSupported, decodeQrFromImageData, buildQrGalleryAttempts, decodeQrFromImageFile, QR_CAMERA_CONSTRAINTS, QR_CAMERA_FALLBACK_CONSTRAINTS, QR_CAMERA_ATTEMPTS, QR_VIDEO_READY_TIMEOUT_MS, prepareVideoElement, isVideoPlayable, describeVideoState, formatVideoDiagnostic, waitForVideoReady } from '../js/qr-scanner.js';
 import jsQR from '../js/vendor/jsqr.js';
 import {
   addOutboxItem,
@@ -1427,4 +1427,192 @@ test('K3. buildQrGalleryAttempts — 전체 축소 1600/1024/640 + 중앙 크롭
   assert.deepEqual(small.filter((a) => a.sw === a.sh).map((a) => [a.sw, a.tw]), [[180, 360], [90, 180]]);
   // 파일이 없으면 null (DOM 없는 Node 에서도 안전)
   return decodeQrFromImageFile(null).then((r) => assert.equal(r, null));
+});
+
+/* -------------------------------------------------------------------------- */
+/* L. 카메라 검은 화면 수정 (v17) — 제약 폴백·즉시 play·정직한 진단                */
+/* -------------------------------------------------------------------------- */
+class FakeTrack {
+  constructor() { this.readyState = 'live'; this.stopped = false; this.listeners = {}; }
+  stop() { this.stopped = true; this.readyState = 'ended'; }
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+}
+class FakeStream {
+  constructor() { this.track = new FakeTrack(); }
+  getTracks() { return [this.track]; }
+  getVideoTracks() { return [this.track]; }
+}
+class FakeVideo extends EventTarget {
+  constructor() {
+    super();
+    this.readyState = 0;
+    this.videoWidth = 0;
+    this.videoHeight = 0;
+    this.paused = true;
+    this.muted = false;
+    this.defaultMuted = false;
+    this.playsInline = false;
+    this.autoplay = false;
+    this.attrs = {};
+    this.srcObject = null;
+    this.playCalls = 0;
+    this.playError = null;
+    this.onPlay = null;
+  }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  play() {
+    this.playCalls++;
+    if (this.playError) return Promise.reject(this.playError);
+    if (this.onPlay) this.onPlay();
+    else this.paused = false;
+    return Promise.resolve();
+  }
+  pause() { this.paused = true; }
+}
+
+/** Node 20 전역 navigator 를 모의 getUserMedia 로 바꿔 실행하고 반드시 원래대로 돌린다. */
+async function withMockGetUserMedia(gum, fn) {
+  const prev = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { getUserMedia: gum } } });
+  try { return await fn(); }
+  finally {
+    if (prev) Object.defineProperty(globalThis, 'navigator', prev);
+    else { try { delete globalThis.navigator; } catch { /* noop */ } }
+  }
+}
+
+test('L1. v17 카메라 제약 — 1차 1280×720 ideal + 단순 폴백 2단계(순서 고정·동결)', () => {
+  assert.equal(QR_CAMERA_ATTEMPTS.length, 3);
+  assert.equal(QR_CAMERA_ATTEMPTS[0], QR_CAMERA_CONSTRAINTS);
+  assert.deepEqual(QR_CAMERA_ATTEMPTS[1], { video: { facingMode: { ideal: 'environment' } }, audio: false });
+  assert.deepEqual(QR_CAMERA_ATTEMPTS[2], { video: true, audio: false });
+  assert.equal(QR_CAMERA_CONSTRAINTS.video.width.ideal, 1280);
+  assert.equal(QR_CAMERA_CONSTRAINTS.video.height.ideal, 720);
+  assert.ok(Object.isFrozen(QR_CAMERA_FALLBACK_CONSTRAINTS) && Object.isFrozen(QR_CAMERA_FALLBACK_CONSTRAINTS[0].video));
+  assert.equal(QR_VIDEO_READY_TIMEOUT_MS, 2500);
+});
+
+test('L2. prepareVideoElement — srcObject 전에 muted/defaultMuted/playsInline/autoplay + 속성 4종', () => {
+  const v = new FakeVideo();
+  prepareVideoElement(v);
+  assert.equal(v.muted, true);
+  assert.equal(v.defaultMuted, true);
+  assert.equal(v.playsInline, true);
+  assert.equal(v.autoplay, true);
+  for (const a of ['playsinline', 'webkit-playsinline', 'muted', 'autoplay']) assert.ok(a in v.attrs, a);
+  assert.equal(isVideoPlayable(v), false, '프레임 0×0 이면 재생 아님');
+});
+
+test('L3. QrCameraScanner.start — 1·2차 0×0 정지 → 스트림 정리 후 3차(video:true)에서 재생 성공', async () => {
+  const calls = [];
+  const streams = [new FakeStream(), new FakeStream(), new FakeStream()];
+  let streamIndex = 0;
+  const video = new FakeVideo();
+  const order = [];
+  const origSetAttr = video.setAttribute.bind(video);
+  video.setAttribute = (k, val) => { order.push(`attr:${k}`); origSetAttr(k, val); };
+  let src = null;
+  Object.defineProperty(video, 'srcObject', {
+    get: () => src,
+    set: (s) => { order.push('srcObject'); src = s; },
+    configurable: true
+  });
+  video.onPlay = () => {
+    video.paused = false;
+    if (video.srcObject === streams[2]) {
+      setTimeout(() => {
+        video.readyState = 4; video.videoWidth = 640; video.videoHeight = 480;
+        video.dispatchEvent(new Event('loadeddata'));
+      }, 5);
+    }
+  };
+  const statuses = [];
+  const scanner = new QrCameraScanner({
+    video, readyTimeoutMs: 30, intervalMs: 1000,
+    onStatus: (s) => statuses.push(s.phase)
+  });
+  await withMockGetUserMedia(async (c) => { calls.push(c); return streams[streamIndex++]; }, async () => {
+    await scanner.start();
+    try {
+      assert.equal(calls.length, 3);
+      assert.deepEqual(calls[0], QR_CAMERA_CONSTRAINTS);
+      assert.deepEqual(calls[1], QR_CAMERA_FALLBACK_CONSTRAINTS[0]);
+      assert.deepEqual(calls[2], QR_CAMERA_FALLBACK_CONSTRAINTS[1]);
+      assert.equal(streams[0].track.stopped, true, '1차 실패 스트림 정리');
+      assert.equal(streams[1].track.stopped, true, '2차 실패 스트림 정리');
+      assert.equal(streams[2].track.stopped, false, '3차 성공 스트림은 유지');
+      assert.equal(video.srcObject, streams[2]);
+      assert.equal(scanner.isRunning, true);
+      const srcIdx = order.indexOf('srcObject');
+      assert.ok(srcIdx > 0, 'srcObject 대입 기록');
+      for (const a of ['muted', 'playsinline', 'webkit-playsinline', 'autoplay']) {
+        const idx = order.indexOf(`attr:${a}`);
+        assert.ok(idx >= 0 && idx < srcIdx, `${a} 속성이 srcObject 보다 먼저`);
+      }
+      assert.equal(statuses.filter((s) => s === 'retrying').length, 2);
+      assert.equal(statuses[statuses.length - 1], 'playing');
+    } finally { scanner.stop(); }
+  });
+});
+
+test('L4. QrCameraScanner.start — 3차까지 0×0·일시정지면 조용한 검은 화면 대신 VIDEO_NO_FRAMES + 진단 값', async () => {
+  const streams = [new FakeStream(), new FakeStream(), new FakeStream()];
+  let streamIndex = 0;
+  const calls = [];
+  const video = new FakeVideo();
+  video.playError = Object.assign(new Error('play() blocked'), { name: 'NotAllowedError' });
+  const scanner = new QrCameraScanner({ video, readyTimeoutMs: 20 });
+  await withMockGetUserMedia(async (c) => { calls.push(c); return streams[streamIndex++]; }, async () => {
+    await assert.rejects(() => scanner.start(), (err) => {
+      assert.equal(err.code, 'VIDEO_NO_FRAMES');
+      assert.equal(err.diagnostic.readyState, 0);
+      assert.equal(err.diagnostic.videoWidth, 0);
+      assert.equal(err.diagnostic.videoHeight, 0);
+      assert.equal(err.diagnostic.paused, true);
+      assert.equal(err.diagnostic.trackReadyState, 'live');
+      assert.equal(err.diagnostic.errName, 'NotAllowedError');
+      assert.match(err.message, /0×0/);
+      assert.match(err.message, /readyState=0/);
+      return true;
+    });
+    assert.equal(calls.length, 3);
+    for (const s of streams) assert.equal(s.track.stopped, true, '모든 실패 스트림 정리');
+    assert.equal(scanner.isRunning, false);
+    assert.equal(video.srcObject, null);
+  });
+});
+
+test('L5. waitForVideoReady·formatVideoDiagnostic — play() 거부를 삼키지 않고 errName 으로 남긴다', async () => {
+  const v = new FakeVideo();
+  v.playError = Object.assign(new Error('blocked'), { name: 'NotAllowedError' });
+  const res = await waitForVideoReady(v, { timeoutMs: 25 });
+  assert.equal(res.ok, false);
+  assert.equal(res.errName, 'NotAllowedError');
+  assert.equal(res.playError.name, 'NotAllowedError');
+  assert.ok(v.playCalls >= 1, '즉시 play() 호출');
+  assert.equal(formatVideoDiagnostic(res), '0×0, readyState=0, paused=true, track.readyState=none, err=NotAllowedError');
+  assert.equal(
+    formatVideoDiagnostic({ videoWidth: 1280, videoHeight: 720, readyState: 4, paused: false, trackReadyState: 'live' }),
+    '1280×720, readyState=4, paused=false, track.readyState=live'
+  );
+  const d = describeVideoState(v, v.playError);
+  assert.deepEqual([d.readyState, d.videoWidth, d.videoHeight, d.paused, d.trackReadyState, d.errName], [0, 0, 0, true, 'none', 'NotAllowedError']);
+});
+
+test('L6. waitForVideoReady — play() 즉시 호출 후 loadedmetadata 때 재시도해 재생 확인(ok:true)', async () => {
+  const v = new FakeVideo();
+  let plays = 0;
+  v.play = () => {
+    plays++;
+    if (plays >= 2) { v.paused = false; v.readyState = 4; v.videoWidth = 1280; v.videoHeight = 720; }
+    return Promise.resolve();
+  };
+  setTimeout(() => v.dispatchEvent(new Event('loadedmetadata')), 10);
+  const res = await waitForVideoReady(v, { timeoutMs: 1000 });
+  assert.equal(res.ok, true);
+  assert.ok(plays >= 2, '메타데이터 이벤트에서 play() 재시도');
+  assert.equal(res.videoWidth, 1280);
+  assert.equal(res.videoHeight, 720);
+  assert.equal(res.paused, false);
+  assert.equal(res.readyState, 4);
 });
