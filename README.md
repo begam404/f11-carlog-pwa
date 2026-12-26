@@ -58,7 +58,7 @@ MOST2-LIVE와 Vgate 등 외부 스캐너는 BMW 테스터 주소 `0x6F1`을 공�
 
 ## 6. 현재 동기화·연계 상태 (2026-12-24)
 
-- **공개 PWA**: `begam404/f11-carlog-pwa` — `sw.js` 캐시 `f11-carlog-v10`(v9 → v10: F11QR v1 `tx_id`/`scanned_at` **UTC / ISO `Z`** 계약 정정, 테마·기능 변경 없음).
+- **공개 PWA**: `begam404/f11-carlog-pwa` — `sw.js` 캐시 `f11-carlog-v11`(v10 → v11: 스캔 시각 표시를 UTC ISO → **Asia/Seoul KST** 변환으로 정정, OBD 스캔 이력·QR 회수함 행을 탭하면 **데이터 요약 상세 모달**이 열림 — 0 이모지·기존 토큰 재사용, 레이아웃·탭 변경 없음).
 - **라이브 GAS API**: `F11 차계부 API` **배포 버전 3** — 시트 `v2.0` 5탭(`설정`·`기록`·`교환주기`·`리콜`·`OBD스캔`) 적응형, `OBD스캔` **28열**, `normalizeObdPayload_` 별칭 정규화, `append_obd` 응답에 `tx_id` 반환. 레포의 `gas/Code.gs`는 v1 템플릿이므로 **라이브 Apps Script에 덮어쓰지 말 것** (28열 스키마·계약은 [`gas/SHEET_SCHEMA.md`](./gas/SHEET_SCHEMA.md)).
 - **Android 로거 연계**: `musa-lab-hm/f11-obd-logger` `219a033` (`v0.4-fieldtest`, GHA run `51556483961` success, JVM `48/48 PASS`).
   - 주행 중: 표준 OBD-II 전용(`0x6F1` 0회)

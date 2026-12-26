@@ -36,6 +36,7 @@ import {
 } from '../js/storage.js';
 import { callGas, flushOutbox, retryOutboxItem, enqueueAction } from '../js/api.js';
 import { registerVerifyCases } from './verify_cases.js';
+import { formatKstTimestamp_ } from '../js/calc.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const vectorsDoc = JSON.parse(fs.readFileSync(path.join(__dirname, 'qr_vectors.json'), 'utf8'));
@@ -1285,4 +1286,34 @@ test('I1. js/vendor/jsqr.js — 로컬 ESM 번들 로드, Apache-2.0 헤더, 외
   assert.ok(license.includes('Apache License'));
   // Node 에서는 DOM 이 없으므로 BarcodeDetector 지원은 false
   return isBarcodeDetectorSupported().then((ok) => assert.equal(ok, false));
+});
+
+/* -------------------------------------------------------------------------- */
+/* J. KST 표시 시각 헬퍼 formatKstTimestamp_ (v11) — UTC Z → Asia/Seoul, 나이브 무시프트 */
+/* -------------------------------------------------------------------------- */
+test('J1. formatKstTimestamp_ — UTC ISO 8601 Z 는 Asia/Seoul(+9h) 벽시계로 변환', () => {
+  assert.equal(formatKstTimestamp_('2026-12-26T00:14:39Z'), '2026-12-26 09:14');
+  assert.equal(formatKstTimestamp_('2026-12-26T00:57:22Z'), '2026-12-26 09:57');
+  assert.equal(formatKstTimestamp_('2026-12-25T09:44:40Z'), '2026-12-25 18:44');
+  assert.equal(formatKstTimestamp_('2026-12-25T11:39:32.964Z'), '2026-12-25 20:39');
+  // 날짜·자리수 경계: UTC 15:30 → KST 다음 날 00:30 (h24 '24:30' 금지)
+  assert.equal(formatKstTimestamp_('2026-12-25T15:30:00Z'), '2026-12-26 00:30');
+  assert.equal(formatKstTimestamp_('2026-12-25T23:59:59+00:00'), '2026-12-26 08:59');
+  assert.equal(formatKstTimestamp_('2026-12-26T09:14:00+09:00'), '2026-12-26 09:14');
+  assert.equal(formatKstTimestamp_('2026-12-26T09:14:00+0900'), '2026-12-26 09:14');
+});
+
+test('J2. formatKstTimestamp_ — 타임존 없는 스탬프는 +9h 이동 없이 자리수만 정규화', () => {
+  assert.equal(formatKstTimestamp_('2026-12-26 9:14'), '2026-12-26 09:14');
+  assert.equal(formatKstTimestamp_('2026-12-26T09:14'), '2026-12-26 09:14');
+  assert.equal(formatKstTimestamp_('2026-12-26 09:14:39'), '2026-12-26 09:14');
+  assert.equal(formatKstTimestamp_(' 2026-12-25 18:44 '), '2026-12-25 18:44');
+});
+
+test('J3. formatKstTimestamp_ — 결측/null/undefined/공백은 "시각 미기록" (new Date("") 금지)', () => {
+  assert.equal(formatKstTimestamp_(''), '시각 미기록');
+  assert.equal(formatKstTimestamp_('   '), '시각 미기록');
+  assert.equal(formatKstTimestamp_(null), '시각 미기록');
+  assert.equal(formatKstTimestamp_(undefined), '시각 미기록');
+  assert.equal(formatKstTimestamp_('not-a-date'), 'not-a-date');
 });

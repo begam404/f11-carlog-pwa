@@ -80,6 +80,62 @@ export function formatKRW(n) {
   return `${Math.round(Number(n)).toLocaleString('ko-KR')}원`;
 }
 
+/* -------------------------------------------------------------------------- */
+/* 표시용 시각 (Asia/Seoul KST)                                                */
+/* -------------------------------------------------------------------------- */
+export const KST_MISSING_LABEL = '시각 미기록';
+const KST_TIME_ZONE = 'Asia/Seoul';
+const ISO_WITH_ZONE_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
+const NAIVE_STAMP_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?$/;
+let kstPartsFormatter_ = null;
+
+function getKstPartsFormatter_() {
+  if (!kstPartsFormatter_) {
+    kstPartsFormatter_ = new Intl.DateTimeFormat('en-CA', {
+      timeZone: KST_TIME_ZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    });
+  }
+  return kstPartsFormatter_;
+}
+
+/**
+ * 표시용 시각 문자열 → KST 'YYYY-MM-DD HH:MM' (24시간, 분 단위).
+ * - null/undefined/공백만 있는 문자열: '시각 미기록' (new Date("") 를 호출하지 않는다)
+ * - 타임존이 붙은 ISO 8601(`Z`, `±HH:MM`, `±HHMM`, 밀리초 허용): Asia/Seoul 벽시계로 변환
+ *   예) '2026-12-26T00:14:39Z' → '2026-12-26 09:14'
+ * - 타임존이 없는 문자열('2026-12-26 9:14', '2026-12-26T09:14'): +9h 이동 없이 자리수만 정규화
+ *   예) '2026-12-26 9:14' → '2026-12-26 09:14'
+ * - 그 밖의 형식: trim 한 원문을 그대로 돌려준다.
+ */
+export function formatKstTimestamp_(raw) {
+  if (raw === null || raw === undefined) return KST_MISSING_LABEL;
+  const s = String(raw).trim();
+  if (!s) return KST_MISSING_LABEL;
+  if (ISO_WITH_ZONE_RE.test(s)) {
+    // '+0900'(콜론 없음)도 Date.parse 가 읽지만 엔진 차이를 피해 명시적으로 정규화한다.
+    const normalized = s.replace(/^([^T ]+) /, '$1T').replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+    const d = new Date(normalized);
+    if (!Number.isNaN(d.getTime())) {
+      const parts = {};
+      for (const p of getKstPartsFormatter_().formatToParts(d)) {
+        if (p.type !== 'literal') parts[p.type] = p.value;
+      }
+      return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+    }
+  }
+  const naive = NAIVE_STAMP_RE.exec(s);
+  if (naive) {
+    return `${naive[1]}-${naive[2]}-${naive[3]} ${naive[4].padStart(2, '0')}:${naive[5]}`;
+  }
+  return s;
+}
+
 export function isActiveRecord(rec) {
   return rec && !rec.deleted_at;
 }
