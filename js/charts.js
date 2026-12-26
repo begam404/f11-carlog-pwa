@@ -267,12 +267,16 @@ export function renderCategorySpendChart(container, spendSummary) {
     return;
   }
 
+  const chevSvg = '<svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>';
   const rows = cats.map((c) => {
     const color = CATEGORY_COLORS[c.category] || '#3E6AE1';
+    // v14: 통행료 행은 탭 → 고속도로 주행 기록 모달 (app.js 에서 바인딩)
+    const isToll = c.category === '통행료';
+    const rowAttrs = isToll ? ' role="button" tabindex="0" data-spend-cat="통행료" aria-label="통행료 세부 기록 보기"' : '';
     return `
-      <div class="spend-row">
+      <div class="spend-row${isToll ? ' tappable' : ''}"${rowAttrs}>
         <div class="spend-top">
-          <span><span class="legend-dot" style="background:${color};margin-right:6px"></span><strong>${escapeXml(c.category)}</strong> <span class="muted">(${c.count}건)</span></span>
+          <span><span class="legend-dot" style="background:${color};margin-right:6px"></span><strong>${escapeXml(c.category)}</strong> <span class="muted">(${c.count}건)</span>${isToll ? chevSvg : ''}</span>
           <span class="num"><strong>${formatKRW(c.amount)}</strong> <span class="muted">${c.pct}%</span></span>
         </div>
         <div class="progress">
