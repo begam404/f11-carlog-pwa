@@ -21,6 +21,17 @@ export const QR_CAMERA_CONSTRAINTS = Object.freeze({
   },
   audio: false
 });
+/**
+ * 1차 제약(1280×720 ideal)으로 영상 프레임이 들어오지 않을 때 순서대로 다시 시도하는 단순 제약.
+ * (일부 삼성/Android WebAPK 카메라 HAL 은 해상도 ideal 을 걸면 스트림은 열리는데 프레임이 0×0 으로 멈춘다)
+ */
+export const QR_CAMERA_FALLBACK_CONSTRAINTS = Object.freeze([
+  Object.freeze({ video: Object.freeze({ facingMode: Object.freeze({ ideal: 'environment' }) }), audio: false }),
+  Object.freeze({ video: true, audio: false })
+]);
+export const QR_CAMERA_ATTEMPTS = Object.freeze([QR_CAMERA_CONSTRAINTS, ...QR_CAMERA_FALLBACK_CONSTRAINTS]);
+export const QR_VIDEO_READY_TIMEOUT_MS = 2500;
+export const QR_VIDEO_STALL_MS = 2500;
 export const QR_CROP_MAX_SIDE = 1024;
 export const QR_SCAN_INTERVAL_MS = 160;
 export const QR_DUP_EMIT_THROTTLE_MS = 900;
@@ -181,15 +192,26 @@ export class QrCameraScanner {
     onDetect = null,
     onError = null,
     intervalMs = QR_SCAN_INTERVAL_MS,
-    maxSide = QR_CROP_MAX_SIDE
+    maxSide = QR_CROP_MAX_SIDE,
+    readyTimeoutMs = QR_VIDEO_READY_TIMEOUT_MS,
+    stallMs = QR_VIDEO_STALL_MS,
+    constraints = null,
+    onStatus = null
   } = {}) {
     this.video = video;
     this.onDetect = onDetect;
     this.onError = onError;
+    this.onStatus = onStatus;
     this.intervalMs = intervalMs;
     this.maxSide = maxSide;
+    this.readyTimeoutMs = readyTimeoutMs;
+    this.stallMs = stallMs;
+    this.constraints = Array.isArray(constraints) && constraints.length ? constraints : QR_CAMERA_ATTEMPTS;
 
     this.stream = null;
+    this._playError = null;
+    this._stalledSince = 0;
+    this._stallReported = false;
     this.bufferCanvas = null;
     this.ctx = null;
     this.detector = null;
@@ -222,29 +244,60 @@ export class QrCameraScanner {
       throw err;
     }
     this.running = true;
+    this._playError = null;
+    this._stalledSince = 0;
+    this._stallReported = false;
+    const attempts = this.constraints;
+    let lastDiagnostic = null;
+    let attached = false;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia(QR_CAMERA_CONSTRAINTS);
-      if (!this.running) {
-        // start() 대기 중 stop() 이 호출된 경우 — 켜진 트랙을 즉시 정리
-        stopStreamTracks(stream);
-        return;
-      }
-      this.stream = stream;
-      this.video.muted = true;
-      this.video.playsInline = true;
-      try { this.video.setAttribute('playsinline', ''); } catch { /* noop */ }
-      try { this.video.setAttribute('muted', ''); } catch { /* noop */ }
-      this.video.srcObject = stream;
-      for (const track of stream.getTracks()) {
-        track.addEventListener?.('ended', () => {
-          if (this.stream === stream && this.running) {
-            this.stop();
-            this._emitError(Object.assign(new Error('카메라 스트림이 종료되었습니다.'), { code: 'TRACK_ENDED' }));
+      for (let i = 0; i < attempts.length; i++) {
+        this._emitStatus({ phase: 'requesting', attempt: i + 1, attempts: attempts.length });
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(attempts[i]);
+        } catch (err) {
+          if (!this.running) return;
+          if (i < attempts.length - 1 && canRetryGetUserMedia_(err)) {
+            this._emitStatus({
+              phase: 'retrying', attempt: i + 1, attempts: attempts.length,
+              error: { name: (err && err.name) || '', message: (err && err.message) || '' }
+            });
+            continue;
           }
-        });
+          throw err;
+        }
+        if (!this.running) {
+          // start() 대기 중 stop() 이 호출된 경우 — 켜진 트랙을 즉시 정리
+          stopStreamTracks(stream);
+          return;
+        }
+
+        // srcObject 대입 *전에* muted/defaultMuted/playsinline/autoplay 를 모두 세팅한다.
+        // (Android Chrome WebAPK 는 순서가 어긋나면 검은 화면으로 멈춘다)
+        this._bindStream(stream);
+        // srcObject 직후 즉시 play() — waitForVideoReady 가 첫 줄에서 바로 호출한다.
+        const diag = await waitForVideoReady(this.video, { timeoutMs: this.readyTimeoutMs });
+        if (!this.running) { this.stop(); return; }
+        this._playError = diag.playError || null;
+        if (diag.ok) { lastDiagnostic = null; attached = true; break; }
+
+        // 스트림은 열렸는데 프레임이 0×0/일시정지면 이 스트림을 정리하고 더 단순한 제약으로 폴백
+        lastDiagnostic = diag;
+        this._emitStatus({ phase: 'retrying', attempt: i + 1, attempts: attempts.length, diagnostic: diag });
+        this._unbindStream();
       }
-      await waitForVideo(this.video);
       if (!this.running) { this.stop(); return; }
+      if (!attached) {
+        const diag = lastDiagnostic || describeVideoState(this.video, this._playError);
+        const err = Object.assign(
+          new Error(`카메라 영상이 들어오지 않습니다 (${formatVideoDiagnostic(diag)})`),
+          { code: 'VIDEO_NO_FRAMES', diagnostic: diag }
+        );
+        this._emitStatus({ phase: 'failed', diagnostic: diag });
+        this.stop();
+        throw err;
+      }
 
       if (typeof document !== 'undefined') {
         this.bufferCanvas = document.createElement('canvas');
@@ -252,10 +305,41 @@ export class QrCameraScanner {
       }
       await this._initDetector();
       if (!this.running) return;
+      this._emitStatus({ phase: 'playing' });
       this._schedule();
     } catch (err) {
       this.stop();
       throw err;
+    }
+  }
+
+  _emitStatus(info) {
+    if (typeof this.onStatus !== 'function') return;
+    try { this.onStatus(info); } catch { /* UI 콜백 오류가 스캐너를 멈추지 않게 */ }
+  }
+
+  /** srcObject 대입 전에 <video> 를 준비하고 스트림을 연결한다. */
+  _bindStream(stream) {
+    this.stream = stream;
+    prepareVideoElement(this.video);
+    this.video.srcObject = stream;
+    for (const track of stream.getTracks()) {
+      track.addEventListener?.('ended', () => {
+        if (this.stream === stream && this.running) {
+          this.stop();
+          this._emitError(Object.assign(new Error('카메라 스트림이 종료되었습니다.'), { code: 'TRACK_ENDED' }));
+        }
+      });
+    }
+  }
+
+  /** 실패한 시도의 스트림을 정리한다 (다음 제약으로 폴백하기 전). */
+  _unbindStream() {
+    const stream = this.stream;
+    if (stream) { stopStreamTracks(stream); this.stream = null; }
+    if (this.video) {
+      try { this.video.pause?.(); } catch { /* noop */ }
+      try { this.video.srcObject = null; } catch { /* noop */ }
     }
   }
 
@@ -282,9 +366,35 @@ export class QrCameraScanner {
     this.timer = setTimeout(async () => {
       this.timer = null;
       if (!this.running) return;
+      this._checkVideoHealth_();
+      if (!this.running) return;
       try { await this.scanOnce(); } catch { /* 프레임 단위 오류는 무시하고 다음 프레임 계속 */ }
       if (this.running) this._schedule();
     }, this.intervalMs);
+  }
+
+  /** 실행 중 카메라 영상이 멈추면(프레임 0×0·일시정지) 조용한 검은 화면 대신 오류를 알린다. */
+  _checkVideoHealth_() {
+    const v = this.video;
+    const healthy = Boolean(v && v.videoWidth > 0 && v.videoHeight > 0 && !v.paused);
+    if (healthy) {
+      if (this._stalledSince) {
+        this._stalledSince = 0;
+        this._stallReported = false;
+        this._emitStatus({ phase: 'recovered' });
+      }
+      return;
+    }
+    const now = Date.now();
+    if (!this._stalledSince) this._stalledSince = now;
+    if (this._stallReported || now - this._stalledSince < this.stallMs) return;
+    this._stallReported = true;
+    const diag = describeVideoState(v, this._playError);
+    this._emitStatus({ phase: 'stalled', diagnostic: diag });
+    this._emitError(Object.assign(
+      new Error(`카메라 영상이 멈췄습니다 (${formatVideoDiagnostic(diag)})`),
+      { code: 'VIDEO_STALLED', diagnostic: diag }
+    ));
   }
 
   _grabCanvas() {
@@ -380,6 +490,9 @@ export class QrCameraScanner {
     this.ctx = null;
     this.detector = null;
     this.detectorReady = false;
+    this._playError = null;
+    this._stalledSince = 0;
+    this._stallReported = false;
     this._scanning = false;
     this._lastText = '';
     this._lastAt = 0;
@@ -551,22 +664,131 @@ function stopStreamTracks(stream) {
   } catch { /* noop */ }
 }
 
-function waitForVideo(video, timeoutMs = 3000) {
-  if (video.readyState >= 2 && video.videoWidth > 0) {
-    return Promise.resolve().then(() => video.play?.().catch(() => {}));
+function canRetryGetUserMedia_(err) {
+  const name = err && err.name;
+  return name === 'OverconstrainedError' ||
+    name === 'ConstraintNotSatisfiedError' ||
+    name === 'TypeError' ||
+    name === 'AbortError' ||
+    name === 'NotReadableError';
+}
+
+/** srcObject 대입 전에 <video> 를 무음·인라인·자동재생으로 준비한다. */
+export function prepareVideoElement(video) {
+  if (!video) return;
+  try { video.muted = true; } catch { /* noop */ }
+  try { video.defaultMuted = true; } catch { /* noop */ }
+  try { video.playsInline = true; } catch { /* noop */ }
+  try { video.autoplay = true; } catch { /* noop */ }
+  for (const attr of ['playsinline', 'webkit-playsinline', 'muted', 'autoplay']) {
+    try { video.setAttribute?.(attr, ''); } catch { /* noop */ }
   }
+}
+
+/** 영상 프레임이 실제로 들어오고 재생 중인지 판정한다. */
+export function isVideoPlayable(video) {
+  return Boolean(
+    video &&
+    (video.readyState === undefined || video.readyState >= 2) &&
+    video.videoWidth > 0 &&
+    video.videoHeight > 0 &&
+    !video.paused
+  );
+}
+
+function getVideoTrack_(video) {
+  try {
+    const tracks = video && video.srcObject && typeof video.srcObject.getVideoTracks === 'function'
+      ? video.srcObject.getVideoTracks()
+      : null;
+    return Array.isArray(tracks) && tracks.length ? tracks[0] : null;
+  } catch { return null; }
+}
+
+/** 검은 화면 진단에 필요한 실제 상태 값(readyState·크기·paused·track.readyState·play 오류 이름). */
+export function describeVideoState(video, playError = null, attempt = null) {
+  const track = getVideoTrack_(video);
+  const diag = {
+    readyState: video && typeof video.readyState === 'number' ? video.readyState : 0,
+    videoWidth: (video && Number(video.videoWidth)) || 0,
+    videoHeight: (video && Number(video.videoHeight)) || 0,
+    paused: video ? Boolean(video.paused) : true,
+    trackReadyState: track ? (track.readyState || 'unknown') : 'none',
+    errName: playError && playError.name ? String(playError.name) : '',
+    errMessage: playError && playError.message ? String(playError.message) : ''
+  };
+  if (attempt !== null && attempt !== undefined) diag.attempt = attempt;
+  return diag;
+}
+
+/** 사람이 읽는 진단 문자열: `0×0, readyState=0, paused=true, track.readyState=live` (+ `, err=이름`). */
+export function formatVideoDiagnostic(diag = {}) {
+  const d = diag || {};
+  const parts = [
+    `${d.videoWidth || 0}×${d.videoHeight || 0}`,
+    `readyState=${d.readyState === undefined ? 0 : d.readyState}`,
+    `paused=${Boolean(d.paused)}`,
+    `track.readyState=${d.trackReadyState || 'none'}`
+  ];
+  if (d.errName) parts.push(`err=${d.errName}`);
+  return parts.join(', ');
+}
+
+const VIDEO_READY_EVENTS = ['loadedmetadata', 'loadeddata', 'canplay', 'playing', 'resize'];
+
+/**
+ * srcObject 대입 직후 호출 — 즉시 play() 를 시작하고, loadedmetadata/canplay 마다 play() 를 재시도하며
+ * videoWidth>0 && videoHeight>0 && !paused 가 될 때까지 최대 timeoutMs(기본 2500ms) 기다린다.
+ * play() 거부는 삼키지 않고 진단(errName)에 남긴다.
+ * @returns {Promise<{ok:boolean, readyState:number, videoWidth:number, videoHeight:number, paused:boolean,
+ *                    trackReadyState:string, errName:string, errMessage:string, playError:Error|null}>}
+ */
+export function waitForVideoReady(video, { timeoutMs = QR_VIDEO_READY_TIMEOUT_MS } = {}) {
+  if (!video) {
+    return Promise.resolve({ ok: false, ...describeVideoState(null), playError: null });
+  }
+  let playError = null;
+  const tryPlay = () => {
+    if (typeof video.play !== 'function') return;
+    try {
+      const p = video.play();
+      if (p && typeof p.then === 'function') {
+        p.catch((err) => { if (!playError) playError = err || new Error('play() rejected'); });
+      }
+    } catch (err) {
+      if (!playError) playError = err || new Error('play() threw');
+    }
+  };
+  // 즉시 재생 시작 — Android WebAPK 에서는 loadedmetadata/canplay 를 기다리면 영원히 검은 화면으로 남는다.
+  tryPlay();
+  const snapshot = (ok) => ({ ok, ...describeVideoState(video, playError), playError });
+  if (isVideoPlayable(video)) return Promise.resolve(snapshot(true));
+
   return new Promise((resolve) => {
     let done = false;
-    const finish = () => {
+    let poll = null;
+    let timer = null;
+    const cleanup = () => {
+      if (poll) { clearInterval(poll); poll = null; }
+      if (timer) { clearTimeout(timer); timer = null; }
+      for (const ev of VIDEO_READY_EVENTS) {
+        try { video.removeEventListener?.(ev, onEvent); } catch { /* noop */ }
+      }
+    };
+    const finish = (ok) => {
       if (done) return;
       done = true;
-      clearTimeout(timer);
-      try { video.removeEventListener('loadedmetadata', finish); } catch { /* noop */ }
-      try { video.removeEventListener('canplay', finish); } catch { /* noop */ }
-      Promise.resolve().then(() => video.play?.().catch(() => {})).finally(resolve);
+      cleanup();
+      resolve(snapshot(ok));
     };
-    const timer = setTimeout(finish, timeoutMs);
-    try { video.addEventListener('loadedmetadata', finish); } catch { /* noop */ }
-    try { video.addEventListener('canplay', finish); } catch { /* noop */ }
+    const onEvent = () => {
+      tryPlay(); // 메타데이터/재생 가능 시점에 play() 한 번 더 재시도
+      if (isVideoPlayable(video)) finish(true);
+    };
+    for (const ev of VIDEO_READY_EVENTS) {
+      try { video.addEventListener?.(ev, onEvent); } catch { /* noop */ }
+    }
+    poll = setInterval(() => { if (isVideoPlayable(video)) finish(true); }, 100);
+    timer = setTimeout(() => finish(isVideoPlayable(video)), Math.max(0, timeoutMs));
   });
 }

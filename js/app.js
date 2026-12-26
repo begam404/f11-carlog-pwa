@@ -49,7 +49,7 @@ import {
 import { isGasConfigured, pullAll, flushOutbox, enqueueAction, retryOutboxItem } from './api.js';
 import { ElmBleClient, runOneTapScan, runSimulatedScan } from './obd.js';
 import { buildObdPayloadFromTrip } from './qr-codec.js';
-import { QrTripCollector, createQrScanner, decodeQrFromImageFile } from './qr-scanner.js';
+import { QrTripCollector, createQrScanner, decodeQrFromImageFile, formatVideoDiagnostic } from './qr-scanner.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -90,6 +90,17 @@ const state = {
 let elmClient = null;
 let toastTimer = null;
 
+/* --- v17 뒤로가기: 모달은 닫기, 메인 화면은 두 번 눌러야 종료 (History API) --- */
+const BACK_EXIT_WINDOW_MS = 2000;
+const BACK_EXIT_TOAST_MS = 2000;
+let lastBackAt = 0;
+let modalHistoryPushed = false;    // 현재 모달에 연결된 { f11Modal: true } history 항목이 스택에 있는지
+let releaseTimer = null;           // UI 로 모달을 닫을 때 history.back() 예약 타이머
+let releasePending = false;        // history.back() 을 호출하고 그 popstate 를 기다리는 중
+let ignoreNextPop = false;         // 우리가 부른 history.back() 의 popstate 는 무시
+let ignorePopTimer = null;
+let pushModalAfterRelease = false; // 릴리스 popstate 직후 다른 모달이 열렸으면 그때 모달 항목을 쌓는다
+
 function esc(s) {
   return String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -129,6 +140,107 @@ function dismissSplash_() {
   }, wait);
 }
 
+function isModalOpen_() {
+  const el = $('modalBackdrop');
+  return Boolean(el && !el.classList.contains('hidden'));
+}
+
+/** 앱 시작 시 history 에 루트/가드 항목을 한 번만 세팅한다 (뒤로가기 두 번 종료용). */
+function initBackGuard_() {
+  try {
+    const st = history.state;
+    if (st && st.f11Guard) { modalHistoryPushed = false; return; }
+    if (st && st.f11Modal) {
+      // 모달이 열린 항목에서 새로고침된 경우 — 실제 모달은 닫혀 있으니 현재 항목을 가드로 되돌린다
+      history.replaceState({ f11Guard: true }, '', location.href);
+      modalHistoryPushed = false;
+      return;
+    }
+    if (st && st.f11Root) {
+      history.pushState({ f11Guard: true }, '', location.href);
+    } else {
+      history.replaceState({ f11Root: true }, '', location.href);
+      history.pushState({ f11Guard: true }, '', location.href);
+    }
+    modalHistoryPushed = false;
+  } catch { /* History API 사용 불가 환경은 그대로 둔다 */ }
+}
+
+function pushModalHistoryEntry_() {
+  if (modalHistoryPushed || releasePending) return;
+  try {
+    history.pushState({ f11Modal: true }, '', location.href);
+    modalHistoryPushed = true;
+  } catch { /* noop */ }
+}
+
+/** 모달을 열 때 history 항목을 하나만 유지한다 (중첩 openModal·모달 전환에서 쌓이지 않게). */
+function ensureModalHistoryEntry_() {
+  if (releaseTimer) { clearTimeout(releaseTimer); releaseTimer = null; } // 같은 태스크 안 close→open 은 예약 취소
+  if (modalHistoryPushed) return;
+  if (releasePending) { pushModalAfterRelease = true; return; }
+  pushModalHistoryEntry_();
+}
+
+/** UI 로 모달을 닫았을 때만 모달 history 항목을 조용히 되돌린다 (popstate 무시). */
+function scheduleModalHistoryRelease_() {
+  if (!modalHistoryPushed || releasePending) return;
+  if (releaseTimer) return;
+  releaseTimer = setTimeout(() => {
+    releaseTimer = null;
+    if (isModalOpen_() || !modalHistoryPushed) return; // 그 사이 다른 모달이 열렸다
+    modalHistoryPushed = false;
+    releasePending = true;
+    ignoreNextPop = true;
+    try {
+      history.back();
+    } catch {
+      releasePending = false;
+      ignoreNextPop = false;
+      return;
+    }
+    if (ignorePopTimer) clearTimeout(ignorePopTimer);
+    ignorePopTimer = setTimeout(() => {
+      ignorePopTimer = null;
+      if (ignoreNextPop) { ignoreNextPop = false; releasePending = false; }
+    }, 800);
+  }, 0);
+}
+
+/** 뒤로가기(popstate): 모달이 열려 있으면 모달만 닫고, 메인 화면이면 두 번 눌러야 종료한다. */
+function handleAppPopState_() {
+  if (ignoreNextPop) {
+    ignoreNextPop = false;
+    releasePending = false;
+    if (ignorePopTimer) { clearTimeout(ignorePopTimer); ignorePopTimer = null; }
+    if (pushModalAfterRelease) {
+      pushModalAfterRelease = false;
+      if (isModalOpen_()) pushModalHistoryEntry_();
+    }
+    return;
+  }
+  if (isModalOpen_()) {
+    // 뒤로가기 한 번 = 모달만 닫기 (앱 종료·종료 토스트 없음). 모달 history 항목은 방금 pop 으로 소비됐다.
+    modalHistoryPushed = false;
+    releasePending = false;
+    pushModalAfterRelease = false;
+    closeModal({ fromHistory: true });
+    return;
+  }
+  modalHistoryPushed = false;
+  releasePending = false;
+  const now = Date.now();
+  if (lastBackAt && now - lastBackAt < BACK_EXIT_WINDOW_MS) {
+    // 두 번째 뒤로가기 — 가드를 다시 쌓지 않고 그대로 나가게 둔다
+    lastBackAt = 0;
+    try { history.back(); } catch { /* noop */ }
+    return;
+  }
+  lastBackAt = now;
+  try { history.pushState({ f11Guard: true }, '', location.href); } catch { /* noop */ }
+  showToast('뒤로가기를 한 번 더 누르면 앱이 종료됩니다', BACK_EXIT_TOAST_MS);
+}
+
 function openModal(title, html) {
   $('modalTitle').textContent = title;
   $('modalBody').innerHTML = html;
@@ -136,13 +248,21 @@ function openModal(title, html) {
   // 이전 모달의 스크롤 위치가 남지 않게 항상 맨 위에서 시작 (hidden 해제 후에 해야 반영된다)
   const sheet = $('modalBackdrop').querySelector('.modal-sheet');
   if (sheet) sheet.scrollTop = 0;
+  ensureModalHistoryEntry_();
 }
 
-function closeModal() {
-  // QR 스캔 모달을 X/백드롭으로 닫을 때도 카메라 스트림(track.stop)을 확실히 정리하고 수신분을 보관한다
+function closeModal(opts = {}) {
+  const wasOpen = isModalOpen_();
+  // QR 스캔 모달을 X/백드롭/뒤로가기로 닫을 때도 카메라 스트림(track.stop)을 확실히 정리하고 수신분을 보관한다
   handleQrSessionOnModalClose_();
   $('modalBackdrop').classList.add('hidden');
   $('modalBody').innerHTML = '';
+  if (!wasOpen) return;
+  if (opts && opts.fromHistory) {
+    modalHistoryPushed = false; // pop 으로 이미 항목이 소비됨 — 추가로 history.back() 하지 않는다
+    return;
+  }
+  scheduleModalHistoryRelease_();
 }
 
 /** OBD 스캔/QR 주행의 실제 스캔 시각(없으면 ''). new Date("") 를 만들지 않는다. */
@@ -2281,6 +2401,8 @@ function qrCamErrorMessage_(err) {
   if (name === 'NotReadableError' || name === 'TrackStartError') return '카메라가 다른 앱에서 사용 중입니다.';
   if (code === 'TRACK_ENDED') return '카메라 스트림이 종료되었습니다.';
   if (code === 'VIDEO_TIMEOUT') return '카메라 영상 초기화 시간이 초과되었습니다.';
+  if (code === 'VIDEO_STALLED') return `카메라 영상이 멈췄습니다 (${formatVideoDiagnostic(err.diagnostic)}). 카메라를 껐다 켜거나 '사진첩에서 불러오기'를 쓰거나 브라우저에서 새로고침 후 다시 시도해 주세요.`;
+  if (code === 'VIDEO_NO_FRAMES') return `카메라 영상이 들어오지 않습니다 (${formatVideoDiagnostic(err.diagnostic)}). '사진첩에서 불러오기'를 쓰거나 브라우저에서 새로고침 후 다시 시도해 주세요.`;
   return `카메라 시작 실패: ${(err && err.message) || err}`;
 }
 
@@ -2445,7 +2567,7 @@ function openQrScanModal(opts = {}) {
 
   openModal('iDrive QR 스캔', `
     <div class="qr-cam-wrap">
-      <video id="qrVideo" class="qr-video" playsinline muted autoplay></video>
+      <video id="qrVideo" class="qr-video" playsinline webkit-playsinline muted autoplay></video>
     </div>
     <div id="qrCamError" class="banner danger hidden" style="margin-bottom:10px"></div>
     <div class="qr-status-box">
@@ -2484,6 +2606,8 @@ function openQrScanModal(opts = {}) {
   $('btnQrStopCam').addEventListener('click', () => {
     stopQrCamera_(session);
     setQrCamButtons_(false);
+    const box = $('qrCamError');
+    if (box && box.dataset.camDiag === '1') { box.classList.add('hidden'); box.textContent = ''; delete box.dataset.camDiag; }
     const st = $('qrScanStatus');
     if (st) st.textContent = '카메라 꺼짐 · 사진첩에서 불러오기 또는 QR 텍스트 붙여넣기로 계속 수신 가능';
   });
@@ -2518,12 +2642,15 @@ function startQrCamera_(session = qrSession) {
   const video = $('qrVideo');
   if (!video) return;
   stopQrCamera_(session);
+  const box0 = $('qrCamError');
+  if (box0 && box0.dataset.camDiag === '1') { box0.classList.add('hidden'); box0.textContent = ''; delete box0.dataset.camDiag; }
   session.scanner = createQrScanner({
     video,
     onDetect: (text) => handleQrDetectedText_(text),
+    onStatus: (info) => handleQrScannerStatus_(session, info),
     onError: (err) => {
       const box = $('qrCamError');
-      if (box) { box.textContent = qrCamErrorMessage_(err); box.classList.remove('hidden'); }
+      if (box) { box.dataset.camDiag = '1'; box.textContent = qrCamErrorMessage_(err); box.classList.remove('hidden'); }
     }
   });
   setQrCamButtons_(true);
@@ -2535,12 +2662,55 @@ function startQrCamera_(session = qrSession) {
       if (st2) st2.textContent = 'iDrive 화면의 주행요약 QR을 비춰 주세요';
     }
   }).catch((err) => {
-    if (qrSession === session) setQrCamButtons_(false);
+    if (qrSession !== session) return;
+    setQrCamButtons_(false);
     const box = $('qrCamError');
-    if (box) { box.textContent = qrCamErrorMessage_(err); box.classList.remove('hidden'); }
+    if (box) { box.dataset.camDiag = '1'; box.textContent = qrCamErrorMessage_(err); box.classList.remove('hidden'); }
     const st2 = $('qrScanStatus');
-    if (st2 && session.collector.totalPages === 0) st2.textContent = '카메라 사용 불가 · 사진첩에서 불러오기 또는 QR 텍스트 붙여넣기 사용';
+    if (st2 && session.collector.totalPages === 0) st2.textContent = '카메라 영상 없음 · 사진첩에서 불러오기 또는 QR 텍스트 붙여넣기 사용';
   });
+}
+
+/** 스캐너가 알리는 실제 카메라 상태(재시도·재생 시작·멈춤/복구)를 상태줄과 진단 배너에 반영한다. */
+function handleQrScannerStatus_(session, info) {
+  if (qrSession !== session || session.processed || !info) return;
+  const st = $('qrScanStatus');
+  const box = $('qrCamError');
+  const phase = info.phase;
+  if (phase === 'retrying') {
+    if (st && session.collector.totalPages === 0) {
+      st.textContent = `카메라 영상이 들어오지 않아 더 단순한 설정으로 다시 시도 중 (${info.attempt}/${info.attempts})…`;
+    }
+    if (box) {
+      if (info.diagnostic) {
+        box.dataset.camDiag = '1';
+        box.textContent = `카메라 영상 대기 중 (${formatVideoDiagnostic(info.diagnostic)}) — 더 단순한 설정으로 다시 시도합니다.`;
+        box.classList.remove('hidden');
+      } else if (info.error) {
+        box.dataset.camDiag = '1';
+        box.textContent = `카메라 설정 재시도 중 (${info.error.name}${info.error.message ? `: ${info.error.message}` : ''}) — 더 단순한 설정으로 다시 시도합니다.`;
+        box.classList.remove('hidden');
+      }
+    }
+    return;
+  }
+  if (phase === 'playing' || phase === 'recovered') {
+    if (st && session.collector.totalPages === 0) st.textContent = 'iDrive 화면의 주행요약 QR을 비춰 주세요';
+    if (box && box.dataset.camDiag === '1') {
+      box.classList.add('hidden');
+      box.textContent = '';
+      delete box.dataset.camDiag;
+    }
+    return;
+  }
+  if (phase === 'stalled') {
+    if (st && session.collector.totalPages === 0) st.textContent = '카메라 영상이 멈췄습니다 · 카메라를 껐다 켜거나 사진첩에서 불러오기';
+    if (box) {
+      box.dataset.camDiag = '1';
+      box.textContent = `카메라 영상이 멈췄습니다 (${formatVideoDiagnostic(info.diagnostic)}). 카메라를 껐다 켜거나 '사진첩에서 불러오기'를 쓰세요.`;
+      box.classList.remove('hidden');
+    }
+  }
 }
 
 /** 사진첩에서 고른 QR 이미지 파일들을 카메라 감지와 같은 수집기(collector)로 수신한다. */
@@ -3703,9 +3873,13 @@ async function boot() {
     renderTabFuel();
   });
 
-  $('modalClose').addEventListener('click', closeModal);
+  $('modalClose').addEventListener('click', () => closeModal());
   $('modalBackdrop').addEventListener('click', (e) => {
     if (e.target === $('modalBackdrop')) closeModal();
+  });
+  window.addEventListener('popstate', handleAppPopState_);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isModalOpen_()) { e.preventDefault(); closeModal(); }
   });
 
   $('btnObdScan').addEventListener('click', handleObdRealScan);
@@ -3914,6 +4088,7 @@ async function boot() {
 
   await applyLatestObdOdometer_();
   renderAll();
+  initBackGuard_();
   dismissSplash_();
 
   // Opportunistic background pull when online & configured
