@@ -254,7 +254,7 @@ svg { display: block; }
 }
 .price-track {
   width: 100%;
-  height: 96px;
+  height: 74px;
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -289,6 +289,48 @@ svg { display: block; }
   white-space: nowrap;
 }
 .price-col.latest .price-date { color: var(--text-dim); }
+
+/* Tab 1 fuel chart mode toggle (주유단가 ↔ 주유금액) */
+.card-header.fuel-price-head { align-items: center; }
+.fuel-price-head-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.fuel-price-head-main .card-sub { text-align: left; }
+.seg-mini {
+  display: inline-flex;
+  flex-shrink: 0;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-ctl);
+  padding: 2px;
+  gap: 2px;
+}
+.seg-mini button {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.seg-mini button:active { color: var(--text); }
+.seg-mini button.active { background: var(--blue); border-color: var(--blue); color: #FFFFFF; }
+.seg-mini button:focus-visible { outline: none; border-color: var(--blue-hi); }
+.chart-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  margin-top: 8px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-dim);
+  letter-spacing: 0.005em;
+}
+.chart-foot strong { color: var(--text); font-weight: 600; }
+.chart-foot .sep { color: var(--text-mute); }
 
 /* Chips / Filter Bar */
 .chip-row { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
@@ -680,6 +722,38 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .analysis-val.emerald { color: var(--green); }
 .analysis-trend { margin-top: 8px; font-size: 11px; color: var(--text-dim); }
 
+/* OBD 데이터 분석 (Tab 4) — 실주행 기준 인사이트 3행 + 제외 노이즈 */
+.analysis-note { margin: -2px 0 10px; font-size: 11px; line-height: 1.35; color: var(--text-dim); }
+.obd-insight-list { display: flex; flex-direction: column; gap: 8px; }
+.obd-insight {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.obd-insight.tappable { cursor: pointer; transition: border-color 0.15s ease, background-color 0.15s ease; }
+.obd-insight.tappable:hover { border-color: #3A3A3D; }
+.obd-insight.tappable:active { border-color: var(--text-mute); background: #1E1E20; }
+.obd-insight.tappable:focus-visible { outline: none; border-color: var(--blue); }
+.obd-insight-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.obd-insight-title { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; color: var(--text-dim); }
+.obd-insight-side { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.obd-insight-val {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.obd-insight-sub { font-size: 11.5px; line-height: 1.35; color: var(--text-dim); overflow-wrap: anywhere; }
+.obd-insight-note { font-size: 10.5px; line-height: 1.35; color: var(--text-mute); overflow-wrap: anywhere; }
+.analysis-noise { margin-top: 9px; font-size: 10.5px; line-height: 1.35; color: var(--text-mute); }
+
 /* Toast */
 .toast {
   position: fixed;
@@ -757,3 +831,120 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .qr-paste-row { display: flex; gap: 8px; align-items: center; }
 .qr-paste-row .search-input { flex: 1; min-width: 0; }
 .qr-paste-row .btn { flex-shrink: 0; }
+
+/* Tappable history / QR inbox rows + 데이터 요약 상세 모달 (v11) */
+.record-item.tappable { cursor: pointer; transition: border-color 0.15s ease, background-color 0.15s ease; }
+.record-item.tappable:hover { border-color: #3A3A3D; }
+.record-item.tappable:active { border-color: var(--text-mute); background: #1E1E20; }
+.record-item.tappable:focus-visible { outline: none; border-color: var(--blue); }
+.record-side { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.chev { color: var(--text-mute); flex-shrink: 0; }
+.record-item.tappable:hover .chev { color: var(--text-dim); }
+
+.detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 0 14px;
+}
+.detail-time {
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  color: var(--text);
+  white-space: nowrap;
+}
+.detail-time.muted { color: var(--text-dim); font-size: 16px; }
+.detail-tz {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--text-mute);
+  margin-left: 2px;
+}
+.detail-badges {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 2px;
+  flex: 0 0 auto;
+}
+
+.detail-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.detail-kpi {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 9px 10px;
+  min-width: 0;
+}
+.detail-kpi-label {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.detail-kpi-val {
+  margin-top: 4px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.detail-kpi-val.amber { color: var(--amber); }
+.detail-kpi-val.rose { color: var(--red); }
+
+.detail-section { margin-top: 16px; }
+.detail-section-title {
+  margin: 0;
+  padding-bottom: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
+.detail-rows { display: flex; flex-direction: column; }
+.detail-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+.detail-row:last-child { border-bottom: none; padding-bottom: 2px; }
+.detail-k {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.detail-v {
+  min-width: 0;
+  text-align: right;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.detail-v.missing { color: var(--text-mute); font-weight: 400; }
+.detail-v.mono { font-family: var(--mono); font-size: 11px; letter-spacing: -0.01em; }
+.detail-v.amber { color: var(--amber); }
+.detail-v.rose { color: var(--red); }

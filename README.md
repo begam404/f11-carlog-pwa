@@ -58,7 +58,7 @@ MOST2-LIVE와 Vgate 등 외부 스캐너는 BMW 테스터 주소 `0x6F1`을 공�
 
 ## 6. 현재 동기화·연계 상태 (2026-12-24)
 
-- **공개 PWA**: `begam404/f11-carlog-pwa` — `sw.js` 캐시 `f11-carlog-v10`(v9 → v10: F11QR v1 `tx_id`/`scanned_at` **UTC / ISO `Z`** 계약 정정, 테마·기능 변경 없음).
+- **공개 PWA**: `begam404/f11-carlog-pwa` — `sw.js` 캐시 `f11-carlog-v12`(v11 → v12: 1탭 `최근 주유 단가 · 금액` 카드에 **`주유단가` ↔ `주유금액` 전환 토글** 추가(기본 `주유단가`, Y축 min~max 확대 라인·영역 차트, 선택은 `localStorage` 기억), **`OBD 데이터 분석`** 카드를 OBD 탭 맨 위로 옮겨 실주행 기준 배터리·DPF 재생·온도 이상치를 자동 진단(대기/ACC·음수 차압 노이즈 자동 제외, 행 탭 → 스캔 상세 모달) — 0 이모지·기존 토큰 재사용).
 - **라이브 GAS API**: `F11 차계부 API` **배포 버전 3** — 시트 `v2.0` 5탭(`설정`·`기록`·`교환주기`·`리콜`·`OBD스캔`) 적응형, `OBD스캔` **28열**, `normalizeObdPayload_` 별칭 정규화, `append_obd` 응답에 `tx_id` 반환. 레포의 `gas/Code.gs`는 v1 템플릿이므로 **라이브 Apps Script에 덮어쓰지 말 것** (28열 스키마·계약은 [`gas/SHEET_SCHEMA.md`](./gas/SHEET_SCHEMA.md)).
 - **Android 로거 연계**: `musa-lab-hm/f11-obd-logger` `219a033` (`v0.4-fieldtest`, GHA run `51556483961` success, JVM `48/48 PASS`).
   - 주행 중: 표준 OBD-II 전용(`0x6F1` 0회)
