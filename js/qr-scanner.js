@@ -390,6 +390,159 @@ export function createQrScanner(options = {}) {
   return new QrCameraScanner(options);
 }
 
+/* -------------------------------------------------------------------------- */
+/* 사진첩(갤러리) 이미지 QR 해독                                                 */
+/* -------------------------------------------------------------------------- */
+export const QR_GALLERY_MAX_SIDE = 1600;
+export const QR_GALLERY_MAX_SIDES = Object.freeze([1600, 1024, 640]);
+export const QR_GALLERY_CROP_RATIOS = Object.freeze([0.6, 0.3]);
+
+/**
+ * 한 장의 RGBA ImageData 에서 jsQR 로 QR 텍스트를 읽는다. (순수 함수 — Node.js 단위 테스트용)
+ * 카메라 스캐너와 같은 옵션(inversionAttempts: 'attemptBoth')을 쓴다.
+ */
+export function decodeQrFromImageData(imageData) {
+  if (!imageData || !imageData.data || !imageData.width || !imageData.height) return null;
+  const data = imageData.data instanceof Uint8ClampedArray ? imageData.data : new Uint8ClampedArray(imageData.data);
+  const res = jsQR(data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' });
+  return res && res.data ? String(res.data) : null;
+}
+
+/**
+ * 사진 해독 시도 목록을 계산한다.
+ *  - 전체 이미지: 긴 변을 maxSides(1600 → 1024 → 640)로 줄여 시도 (작은 이미지는 축소하지 않음)
+ *  - 중앙 정사각 크롭: QR 이 화면 가운데 작게 찍힌 사진을 위해 짧은 변의 60% → 30%를 잘라 최대 1024px 까지 확대
+ * @returns {Array<{sx:number, sy:number, sw:number, sh:number, tw:number, th:number}>}
+ */
+export function buildQrGalleryAttempts(width, height, { maxSides = QR_GALLERY_MAX_SIDES, cropRatios = QR_GALLERY_CROP_RATIOS } = {}) {
+  const attempts = [];
+  const seen = new Set();
+  const push = (sx, sy, sw, sh, maxSide, allowUpscale) => {
+    if (!(sw > 0) || !(sh > 0)) return;
+    const fit = maxSide / Math.max(sw, sh);
+    const f = allowUpscale ? Math.min(2, fit) : Math.min(1, fit);
+    const tw = Math.max(1, Math.round(sw * f));
+    const th = Math.max(1, Math.round(sh * f));
+    if (tw < 32 || th < 32) return;
+    const key = `${sx},${sy},${sw},${sh},${tw},${th}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    attempts.push({ sx, sy, sw, sh, tw, th });
+  };
+  for (const maxSide of maxSides) push(0, 0, width, height, maxSide, false);
+  for (const ratio of cropRatios) {
+    const side = Math.round(Math.min(width, height) * ratio);
+    if (side < 64) continue;
+    const sx = Math.floor((width - side) / 2);
+    const sy = Math.floor((height - side) / 2);
+    push(sx, sy, side, side, 1024, true);
+  }
+  return attempts;
+}
+
+/** BarcodeDetector 가 있으면 네이티브 감지를 먼저 시도한다 (실패·미지원은 null). */
+async function detectQrWithBarcodeDetector_(source) {
+  try {
+    const BD = typeof globalThis !== 'undefined' ? globalThis.BarcodeDetector : undefined;
+    if (typeof BD !== 'function') return null;
+    if (typeof BD.getSupportedFormats === 'function') {
+      const formats = await BD.getSupportedFormats();
+      if (!Array.isArray(formats) || !formats.includes('qr_code')) return null;
+    }
+    const detector = new BD({ formats: ['qr_code'] });
+    const results = await detector.detect(source);
+    const hit = Array.isArray(results) ? results.find((r) => (!r.format || r.format === 'qr_code') && r.rawValue) : null;
+    return hit ? String(hit.rawValue) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 파일(Blob)을 canvas drawImage 가능한 소스로 연다 — EXIF 회전을 반영한다. */
+async function openImageSource_(file) {
+  if (typeof createImageBitmap === 'function' && typeof Blob !== 'undefined' && file instanceof Blob) {
+    try {
+      const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      return { source: bmp, width: bmp.width, height: bmp.height, close() { try { bmp.close?.(); } catch { /* noop */ } } };
+    } catch { /* 다음 방법 시도 */ }
+    try {
+      const bmp = await createImageBitmap(file);
+      return { source: bmp, width: bmp.width, height: bmp.height, close() { try { bmp.close?.(); } catch { /* noop */ } } };
+    } catch { /* <img> 폴백 */ }
+  }
+  if (typeof Image === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    throw Object.assign(new Error('이 브라우저에서는 이미지를 열 수 없습니다.'), { code: 'IMAGE_DECODE_FAILED' });
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.decoding = 'async';
+    await new Promise((resolve, reject) => {
+      img.onload = () => resolve(true);
+      img.onerror = () => reject(Object.assign(new Error('이미지를 열 수 없습니다.'), { code: 'IMAGE_DECODE_FAILED' }));
+      img.src = url;
+    });
+    const width = img.naturalWidth || img.width || 0;
+    const height = img.naturalHeight || img.height || 0;
+    return { source: img, width, height, close() { try { URL.revokeObjectURL(url); } catch { /* noop */ } } };
+  } catch (err) {
+    try { URL.revokeObjectURL(url); } catch { /* noop */ }
+    throw err;
+  }
+}
+
+/**
+ * 사진첩에서 고른 이미지 파일에서 QR 텍스트를 읽는다.
+ * BarcodeDetector(있으면) → jsQR 다중 시도(전체 축소 3단계 + 중앙 크롭 2단계, inversionAttempts 'attemptBoth').
+ * @returns {Promise<null | { text: string, width: number, height: number, via: string, attempt?: object }>}
+ */
+export async function decodeQrFromImageFile(file, {
+  maxSides = QR_GALLERY_MAX_SIDES,
+  cropRatios = QR_GALLERY_CROP_RATIOS,
+  document: doc = (typeof document !== 'undefined' ? document : null),
+  useBarcodeDetector = true
+} = {}) {
+  if (!file) return null;
+  const loaded = await openImageSource_(file);
+  try {
+    const { source, width, height } = loaded;
+    if (!width || !height) {
+      throw Object.assign(new Error('이미지 크기를 읽을 수 없습니다.'), { code: 'IMAGE_DECODE_FAILED' });
+    }
+
+    if (useBarcodeDetector) {
+      const nativeText = await detectQrWithBarcodeDetector_(source);
+      if (nativeText) return { text: nativeText, width, height, via: 'barcode-detector' };
+    }
+
+    if (!doc || typeof doc.createElement !== 'function') {
+      throw Object.assign(new Error('이 브라우저에서는 이미지 해독(canvas)을 사용할 수 없습니다.'), { code: 'NO_CANVAS' });
+    }
+    const canvas = doc.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw Object.assign(new Error('이미지 해독 canvas 를 만들 수 없습니다.'), { code: 'NO_CANVAS' });
+
+    const attempts = buildQrGalleryAttempts(width, height, { maxSides, cropRatios });
+    try {
+      for (const attempt of attempts) {
+        canvas.width = attempt.tw;
+        canvas.height = attempt.th;
+        ctx.imageSmoothingEnabled = true;
+        if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(source, attempt.sx, attempt.sy, attempt.sw, attempt.sh, 0, 0, attempt.tw, attempt.th);
+        const image = ctx.getImageData(0, 0, attempt.tw, attempt.th);
+        const text = decodeQrFromImageData(image);
+        if (text) return { text, width, height, via: 'jsqr', attempt };
+      }
+    } finally {
+      try { canvas.width = 0; canvas.height = 0; } catch { /* noop */ }
+    }
+    return null;
+  } finally {
+    loaded.close();
+  }
+}
+
 function stopStreamTracks(stream) {
   try {
     for (const track of stream.getTracks()) {

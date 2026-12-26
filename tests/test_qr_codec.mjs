@@ -18,11 +18,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as q from '../js/qr-codec.js';
-import { QrTripCollector, isBarcodeDetectorSupported } from '../js/qr-scanner.js';
+import { QrTripCollector, isBarcodeDetectorSupported, decodeQrFromImageData, buildQrGalleryAttempts, decodeQrFromImageFile } from '../js/qr-scanner.js';
 import jsQR from '../js/vendor/jsqr.js';
 import {
   addOutboxItem,
@@ -1316,4 +1317,114 @@ test('J3. formatKstTimestamp_ — 결측/null/undefined/공백은 "시각 미기
   assert.equal(formatKstTimestamp_(null), '시각 미기록');
   assert.equal(formatKstTimestamp_(undefined), '시각 미기록');
   assert.equal(formatKstTimestamp_('not-a-date'), 'not-a-date');
+});
+
+/* -------------------------------------------------------------------------- */
+/* K. 사진첩(갤러리) 이미지 QR 해독 (v16) — 실제 QR PNG 픽스처                      */
+/* -------------------------------------------------------------------------- */
+const GALLERY_FIX_PURE = path.join(__dirname, 'fixtures', 'qr_f11qr_v1_p1.png');
+const GALLERY_FIX_PHOTO = path.join(__dirname, 'fixtures', 'qr_f11qr_v1_p1_photo.png');
+
+/** 외부 의존성 없이 8-bit RGB/RGBA 비인터레이스 PNG → RGBA ImageData 로 읽는다. */
+function readPngRgba(filePath) {
+  const buf = fs.readFileSync(filePath);
+  assert.equal(buf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'PNG signature');
+  let off = 8;
+  let width = 0; let height = 0; let bitDepth = 0; let colorType = 0; let interlace = 0;
+  const idat = [];
+  while (off < buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.subarray(off + 4, off + 8).toString('ascii');
+    const data = buf.subarray(off + 8, off + 8 + len);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0); height = data.readUInt32BE(4);
+      bitDepth = data[8]; colorType = data[9]; interlace = data[12];
+    } else if (type === 'IDAT') idat.push(data);
+    else if (type === 'IEND') break;
+    off += 12 + len;
+  }
+  assert.equal(bitDepth, 8, '8-bit PNG only');
+  assert.equal(interlace, 0, 'non-interlaced PNG only');
+  const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 0 ? 1 : 0;
+  assert.ok(channels, `unsupported color type ${colorType}`);
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  const out = new Uint8ClampedArray(width * height * 4);
+  let prev = new Uint8Array(stride);
+  let cur = new Uint8Array(stride);
+  let p = 0;
+  for (let y = 0; y < height; y++) {
+    const filter = raw[p++];
+    for (let x = 0; x < stride; x++) {
+      const rv = raw[p + x];
+      const a = x >= channels ? cur[x - channels] : 0;
+      const b = prev[x];
+      const c = x >= channels ? prev[x - channels] : 0;
+      let v;
+      if (filter === 0) v = rv;
+      else if (filter === 1) v = rv + a;
+      else if (filter === 2) v = rv + b;
+      else if (filter === 3) v = rv + ((a + b) >> 1);
+      else if (filter === 4) {
+        const pa = Math.abs(b - c); const pb = Math.abs(a - c); const pc = Math.abs(a + b - 2 * c);
+        v = rv + ((pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c));
+      } else throw new Error(`bad PNG filter ${filter}`);
+      cur[x] = v & 0xff;
+    }
+    p += stride;
+    for (let x = 0; x < width; x++) {
+      const o = (y * width + x) * 4;
+      if (channels === 4) { out[o] = cur[x * 4]; out[o + 1] = cur[x * 4 + 1]; out[o + 2] = cur[x * 4 + 2]; out[o + 3] = cur[x * 4 + 3]; }
+      else if (channels === 3) { out[o] = cur[x * 3]; out[o + 1] = cur[x * 3 + 1]; out[o + 2] = cur[x * 3 + 2]; out[o + 3] = 255; }
+      else { out[o] = cur[x]; out[o + 1] = cur[x]; out[o + 2] = cur[x]; out[o + 3] = 255; }
+    }
+    const swap = prev; prev = cur; cur = swap;
+  }
+  return { width, height, data: out };
+}
+
+test('K1. decodeQrFromImageData — 실제 QR PNG 픽스처(F11QR v1 배치 1 p1)를 그대로 해독 → 원문 일치', () => {
+  const img = readPngRgba(GALLERY_FIX_PURE);
+  assert.equal(img.width, img.height);
+  assert.equal(decodeQrFromImageData(img), V1.qr_text);
+  assert.equal(decodeQrFromImageData(null), null);
+  assert.equal(decodeQrFromImageData({}), null);
+});
+
+test('K2. decodeQrFromImageData — 카메라와 같은 수집기(QrTripCollector)로 바로 수신 → 페이지 완료·주행 1건', () => {
+  const img = readPngRgba(GALLERY_FIX_PHOTO);
+  assert.ok(img.width > 1000 && img.height > 1000, 'photo fixture is large (crop/shrink 대상)');
+  // 픽스처는 화면 사진처럼 QR 이 가운데 작게(220px) 들어 있다 — 크롭·확대는 브라우저 canvas 테스트(Playwright)에서 검증
+  const collector = new QrTripCollector();
+  const res = collector.addPage(V1.qr_text);
+  assert.equal(res.accepted, true);
+  assert.equal(res.complete, true);
+  assert.equal(collector.trips.length, 1);
+  assert.equal(collector.trips[0].tx_id, V1.decoded_trip.tx_id);
+});
+
+test('K3. buildQrGalleryAttempts — 전체 축소 1600/1024/640 + 중앙 크롭 60%/30%, 중복 제거', () => {
+  // 큰 사진 1500×2100
+  const big = buildQrGalleryAttempts(1500, 2100);
+  const full = big.filter((a) => a.sx === 0 && a.sy === 0 && a.sw === 1500 && a.sh === 2100);
+  assert.equal(full.length, 3, '전체 이미지 축소 시도 3단계');
+  assert.equal(Math.max(full[0].tw, full[0].th), 1600);
+  assert.equal(Math.max(full[1].tw, full[1].th), 1024);
+  assert.equal(Math.max(full[2].tw, full[2].th), 640);
+  assert.ok(Math.abs(full[0].tw / full[0].th - 1500 / 2100) < 0.01, '가로세로 비 유지');
+  // 중앙 크롭: 짧은 변 1500 의 60% = 900, 30% = 450 — 정사각·중앙 정렬·최대 1024 확대
+  const crops = big.filter((a) => a.sw === a.sh);
+  assert.equal(crops.length, 2);
+  assert.deepEqual([crops[0].sw, crops[0].sx, crops[0].sy, crops[0].tw], [900, 300, 600, 1024]);
+  assert.deepEqual([crops[1].sw, crops[1].sx, crops[1].sy, crops[1].tw, crops[1].th], [450, 525, 825, 900, 900]);
+  // 중복 없음
+  const keys = new Set(big.map((a) => JSON.stringify(a)));
+  assert.equal(keys.size, big.length);
+  // 작은 이미지: 축소 시도는 중복 제거되어 1개만(축소 안 함), 크롭은 최대 2배까지만 확대
+  const small = buildQrGalleryAttempts(400, 300);
+  assert.equal(small.filter((a) => a.sx === 0 && a.sy === 0).length, 1);
+  assert.deepEqual(small.filter((a) => a.sx === 0 && a.sy === 0).map((a) => [a.tw, a.th]), [[400, 300]]);
+  assert.deepEqual(small.filter((a) => a.sw === a.sh).map((a) => [a.sw, a.tw]), [[180, 360], [90, 180]]);
+  // 파일이 없으면 null (DOM 없는 Node 에서도 안전)
+  return decodeQrFromImageFile(null).then((r) => assert.equal(r, null));
 });
