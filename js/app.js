@@ -73,6 +73,7 @@ const state = {
   qrTrips: [],
   activeTab: 'fuel',
   activeSubTab: 'periodic',
+  recentLogsExpanded: false, // Tab 3 최근 정비·OBD 로그 접기/펼치기 (기본: 최근 3건)
   fuelPriceMode: 'unitPrice', // Tab 1 주유 그래프: 'unitPrice'(원/L, 기본) | 'amount'(원)
   selectedCategory: '전체',
   searchQuery: '',
@@ -1033,46 +1034,98 @@ function renderObdAnalysisSummary() {
   });
 }
 
+/* v13: Tab 3 최근 정비·OBD 로그 — 기본 최근 3건 접힘, OBD 행 탭 → 스캔 상세 모달, 더보기/접기 토글 */
+const RECENT_LOGS_COLLAPSED_COUNT = 3;
+
 function renderRecentLogs() {
   const items = [];
   for (const r of state.records || []) {
     if (!isActiveRecord(r)) continue;
     if (String(r.category || '').trim() === '주유') continue;
     items.push({
-      ts: `${r.date || ''}T00:00:00`,
+      ts: `${r.date || ''} 00:00`,
       kind: 'record',
       title: r.title || r.category || '기록',
       badge: r.category || '기타',
       meta: [r.date, r.odometer_km ? `${formatNumber(r.odometer_km)} km` : '', r.vendor, r.amount !== undefined && r.amount !== null ? formatKRW(r.amount) : ''].filter(Boolean).join(' · ')
     });
   }
-  for (const s of state.obdScans || []) {
+  const scans = state.obdScans || [];
+  for (let i = 0; i < scans.length; i++) {
+    const s = scans[i];
     const flags = scanFlags_(s);
     const parts = [];
+    if (flags.length) parts.push(flags.map((f) => f.text).join(', '));
     if (s.odometer_km) parts.push(`${formatNumber(s.odometer_km)} km`);
-    if (s.battery_v !== '' && s.battery_v !== null && s.battery_v !== undefined) parts.push(`${s.battery_v} V`);
-    if (s.coolant_c !== '' && s.coolant_c !== null && s.coolant_c !== undefined) parts.push(`${s.coolant_c} °C`);
-    else if (s.max_clt_c !== '' && s.max_clt_c !== null && s.max_clt_c !== undefined) parts.push(`최고 ${s.max_clt_c} °C`);
+    const bv = scanNum_(s, ['battery_v', 'avg_batt_v']);
+    if (bv !== null && !flags.some((f) => /배터리|전압/.test(f.text))) parts.push(`${bv} V`);
+    const clt = scanNum_(s, ['coolant_c', 'max_clt_c']);
+    if (clt !== null) parts.push(`냉각 ${clt} °C`);
     items.push({
-      ts: scanStamp_(s),
+      ts: scanStamp_(s) ? kstStamp_(s) : '', // KST 정규화 정렬 키 (시각 결측은 맨 뒤)
       kind: 'obd',
-      title: flags.length ? `OBD 스캔 · ${flags.map((f) => f.text).join(', ')}` : 'OBD 스캔',
-      badge: s.source === 'nbt_most2_trip' ? '주행요약' : 'OBD',
-      meta: [formatScanStamp_(s), ...parts].join(' · ')
+      obdIndex: i,
+      timeTxt: formatScanStamp_(s), // UTC ISO Z → KST 벽시계
+      isTrip: isTripScan_(s),
+      flags,
+      meta: parts.join(' · ') || (s.adapter || '-')
     });
   }
   items.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
-  const shown = items.slice(0, 10);
-  $('recentLogsCount').textContent = `${shown.length}건`;
-  $('recentLogsList').innerHTML = shown.length ? shown.map((it) => `
-    <div class="record-item">
-      <div class="record-top">
-        <div class="record-title wrap">${esc(it.title)}</div>
-        <span class="badge ${it.kind === 'obd' ? 'sky' : 'blue'}">${esc(it.badge)}</span>
-      </div>
-      <div class="record-meta">${esc(it.meta)}</div>
-    </div>
-  `).join('') : '<div class="empty-state">정비·OBD 기록이 없습니다.</div>';
+  const expanded = Boolean(state.recentLogsExpanded);
+  const shown = expanded ? items : items.slice(0, RECENT_LOGS_COLLAPSED_COUNT);
+  $('recentLogsCount').textContent = `${items.length}건`;
+  if (!items.length) {
+    $('recentLogsList').innerHTML = '<div class="empty-state">정비·OBD 기록이 없습니다.</div>';
+    return;
+  }
+  const rowsHtml = shown.map((it) => {
+    if (it.kind === 'obd') {
+      const statusCls = it.flags.length ? (it.flags[0].level === 'danger' ? 'rose' : 'amber') : 'emerald';
+      return `
+        <div class="record-item tappable" role="button" tabindex="0" data-recent-obd="${it.obdIndex}" aria-label="${esc(it.timeTxt)} ${it.isTrip ? '주행요약' : 'OBD 스캔'} 상세 보기">
+          <div class="record-top">
+            <div class="record-title num">${esc(it.timeTxt)}</div>
+            <div class="record-side">
+              <span class="badge ${it.isTrip ? 'sky' : 'slate'}">${it.isTrip ? '주행요약' : 'OBD'}</span>
+              <span class="badge ${statusCls}">${it.flags.length ? '확인' : '정상'}</span>
+              ${ICON_CHEVRON}
+            </div>
+          </div>
+          <div class="record-meta">${esc(it.meta)}</div>
+        </div>`;
+    }
+    return `
+      <div class="record-item">
+        <div class="record-top">
+          <div class="record-title wrap">${esc(it.title)}</div>
+          <span class="badge blue">${esc(it.badge)}</span>
+        </div>
+        <div class="record-meta">${esc(it.meta)}</div>
+      </div>`;
+  }).join('');
+  const toggleHtml = items.length > RECENT_LOGS_COLLAPSED_COUNT ? `
+    <button type="button" class="log-toggle" id="recentLogsToggle" aria-expanded="${expanded ? 'true' : 'false'}" aria-controls="recentLogsList">
+      <span>${expanded ? `접기 (최근 ${RECENT_LOGS_COLLAPSED_COUNT}건)` : `더보기 (전체 ${items.length}건)`}</span>
+      <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+    </button>` : '';
+  $('recentLogsList').innerHTML = rowsHtml + toggleHtml;
+  $('recentLogsList').querySelectorAll('[data-recent-obd]').forEach((el) => {
+    const scan = (state.obdScans || [])[Number(el.dataset.recentObd)];
+    if (!scan) return;
+    const open = () => openObdScanDetailModal_(scan);
+    el.addEventListener('click', open);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+    });
+  });
+  const toggle = $('recentLogsToggle');
+  if (toggle) {
+    toggle.addEventListener('click', () => {
+      state.recentLogsExpanded = !state.recentLogsExpanded;
+      renderRecentLogs();
+    });
+  }
 }
 
 function renderTabCycles() {
@@ -1530,18 +1583,189 @@ function buildDetailModalHtml_(f) {
   `;
 }
 
-function openObdScanDetailModal_(scan) {
-  if (!scan) return;
-  const f = detailFieldsFromScan_(scan);
-  openModal(f.isTrip ? '주행요약 상세' : 'OBD 스캔 상세', buildDetailModalHtml_(f));
+function detailBackHtml_(opts) {
+  if (!opts || !opts.fromAllData) return '';
+  return `<button type="button" class="detail-back-btn" id="detailBackBtn">
+      <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+      <span>전체 목록</span>
+    </button>`;
 }
 
-function openQrTripDetailModal_(rec) {
+function bindDetailBack_(opts) {
+  const btn = $('detailBackBtn');
+  if (!btn || !opts || !opts.fromAllData) return;
+  btn.addEventListener('click', () => {
+    openAllCollectedDataModal_(opts.filter || 'all', opts.scrollTop || 0);
+  });
+}
+
+function openObdScanDetailModal_(scan, opts = null) {
+  if (!scan) return;
+  const f = detailFieldsFromScan_(scan);
+  openModal(f.isTrip ? '주행요약 상세' : 'OBD 스캔 상세', detailBackHtml_(opts) + buildDetailModalHtml_(f));
+  bindDetailBack_(opts);
+}
+
+function openQrTripDetailModal_(rec, opts = null) {
   if (!rec) return;
   const payload = rec.payload || {};
   const f = detailFieldsFromScan_({ ...payload, tx_id: rec.tx_id || payload.tx_id });
   f.qr = rec;
-  openModal('주행요약 상세', buildDetailModalHtml_(f));
+  openModal('주행요약 상세', detailBackHtml_(opts) + buildDetailModalHtml_(f));
+  bindDetailBack_(opts);
+}
+
+/* -------------------------------------------------------------------------- */
+/* v13: 전체 회수 데이터 모달 — OBD 스캔 전체 + QR 회수함(qr_trips) 미중복분        */
+/*   필터: 전체 · 실주행 · 대기·ACC(동일 isIdleAccScan_) · QR(isTripScan_/qr_trips)  */
+/*   행 탭 → 상세 모달(← 전체 목록으로 필터·스크롤 유지 복귀)                        */
+/* -------------------------------------------------------------------------- */
+
+const ALL_DATA_FILTERS = [
+  { key: 'all', label: '전체' },
+  { key: 'driving', label: '실주행' },
+  { key: 'idle', label: '대기·ACC' },
+  { key: 'qr', label: 'QR' }
+];
+let allDataFilter_ = 'all';
+
+/** QR 회수함 레코드의 표시용 KST 시각 — payload.scanned_at 우선, 없으면 received_at */
+function qrTripStamp_(rec) {
+  const p = (rec && rec.payload) || {};
+  const raw = (p.scanned_at && String(p.scanned_at).trim())
+    || (p.timestamp && String(p.timestamp).trim())
+    || (rec && rec.received_at) || '';
+  return raw ? formatKstTimestamp_(raw) : '시각 미기록';
+}
+
+/** OBD 스캔 전체 + qr_trips 미중복분을 합쳐 최신순으로 돌려준다 (잘라내기 없음) */
+function collectAllCollectedRows_() {
+  const rows = [];
+  const seenTx = new Set();
+  const scans = state.obdScans || [];
+  for (let i = 0; i < scans.length; i++) {
+    const s = scans[i];
+    const tx = String(s.tx_id || s.scan_id || '');
+    if (tx) seenTx.add(tx);
+    rows.push({ kind: 'scan', scan: s, index: i, ts: kstStamp_(s), qr: isTripScan_(s), idle: isIdleAccScan_(s) });
+  }
+  for (const rec of state.qrTrips || []) {
+    const tx = String((rec && rec.tx_id) || '');
+    if (tx && seenTx.has(tx)) continue; // 이미 OBD 스캔에 올라간 건은 제외 (tx_id 중복 제거)
+    const payload = (rec && rec.payload) || {};
+    rows.push({ kind: 'qr', rec, ts: qrTripStamp_(rec), qr: true, idle: isIdleAccScan_(payload) });
+  }
+  rows.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+  return rows;
+}
+
+function allDataMatches_(row, filter) {
+  if (filter === 'driving') return !row.idle;
+  if (filter === 'idle') return row.idle;
+  if (filter === 'qr') return row.qr;
+  return true;
+}
+
+function allDataRowMeta_(s) {
+  const batt = scanNum_(s, ['battery_v', 'avg_batt_v']);
+  const clt = scanNum_(s, ['coolant_c', 'max_clt_c']);
+  const soot = scanNum_(s, ['dpf_soot_g', 'dpf_soot']);
+  const samples = scanNum_(s, ['samples']);
+  return [
+    batt !== null ? `${batt} V` : '전압 -',
+    clt !== null ? `냉각 ${clt}°C` : '냉각 -',
+    soot !== null ? `수트 ${soot}g` : '수트 -',
+    samples !== null ? `샘플 ${formatNumber(samples)}` : '샘플 -'
+  ].join(' · ');
+}
+
+function renderAllDataRows_() {
+  const listEl = $('allDataList');
+  const countEl = $('allDataCount');
+  const summaryEl = $('allDataSummary');
+  if (!listEl) return;
+  const rows = collectAllCollectedRows_();
+  const filtered = rows.filter((r) => allDataMatches_(r, allDataFilter_));
+  if (countEl) countEl.textContent = `${filtered.length}건 표시 중`;
+  if (summaryEl) {
+    const c = { all: rows.length, driving: 0, idle: 0, qr: 0 };
+    for (const r of rows) {
+      if (r.idle) c.idle += 1; else c.driving += 1;
+      if (r.qr) c.qr += 1;
+    }
+    summaryEl.textContent = `전체 ${c.all}건 · 실주행 ${c.driving}건 · 대기·ACC ${c.idle}건 · QR ${c.qr}건`;
+  }
+  if (!filtered.length) {
+    listEl.innerHTML = '<div class="empty-state">조건에 맞는 회수 데이터가 없습니다.</div>';
+    return;
+  }
+  listEl.innerHTML = filtered.map((row, i) => {
+    const s = row.kind === 'scan' ? row.scan : (row.rec.payload || {});
+    const flags = scanFlags_(s);
+    const badge = row.idle
+      ? { text: '대기·ACC', cls: 'violet' }
+      : (row.qr ? { text: '주행요약', cls: 'sky' } : { text: 'OBD', cls: 'slate' });
+    const statusCls = flags.length ? (flags[0].level === 'danger' ? 'rose' : 'amber') : 'emerald';
+    return `
+      <div class="record-item tappable" role="button" tabindex="0" data-all-row="${i}" aria-label="${esc(row.ts)} ${esc(badge.text)} 데이터 요약 보기">
+        <div class="record-top">
+          <div class="record-title num">${esc(row.ts)}</div>
+          <div class="record-side">
+            <span class="badge ${badge.cls}">${esc(badge.text)}</span>
+            <span class="badge ${statusCls}">${flags.length ? '확인' : '정상'}</span>
+            ${ICON_CHEVRON}
+          </div>
+        </div>
+        <div class="record-meta num">${esc(allDataRowMeta_(s))}</div>
+      </div>`;
+  }).join('');
+  listEl.querySelectorAll('[data-all-row]').forEach((el) => {
+    const row = filtered[Number(el.dataset.allRow)];
+    if (!row) return;
+    const open = () => {
+      const sheet = $('modalBackdrop').querySelector('.modal-sheet');
+      const opts = { fromAllData: true, filter: allDataFilter_, scrollTop: sheet ? sheet.scrollTop : 0 };
+      if (row.kind === 'qr') openQrTripDetailModal_(row.rec, opts);
+      else openObdScanDetailModal_(row.scan, opts);
+    };
+    el.addEventListener('click', open);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+    });
+  });
+}
+
+function openAllCollectedDataModal_(filter = 'all', restoreScroll = 0) {
+  allDataFilter_ = ALL_DATA_FILTERS.some((f) => f.key === filter) ? filter : 'all';
+  const html = `
+    <div class="all-data-bar">
+      <div class="chip-row all-data-chips" role="tablist" aria-label="회수 데이터 필터">
+        ${ALL_DATA_FILTERS.map((f) => `<button type="button" class="chip${f.key === allDataFilter_ ? ' active' : ''}" role="tab" aria-selected="${f.key === allDataFilter_ ? 'true' : 'false'}" data-all-filter="${f.key}">${esc(f.label)}</button>`).join('')}
+      </div>
+      <span class="all-data-count num" id="allDataCount"></span>
+    </div>
+    <div class="all-data-summary num" id="allDataSummary"></div>
+    <div id="allDataList" class="list"></div>
+  `;
+  openModal('전체 회수 데이터', html);
+  $('modalBody').querySelectorAll('[data-all-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      allDataFilter_ = btn.dataset.allFilter;
+      $('modalBody').querySelectorAll('[data-all-filter]').forEach((b) => {
+        const on = b.dataset.allFilter === allDataFilter_;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      renderAllDataRows_();
+      const sheet = $('modalBackdrop').querySelector('.modal-sheet');
+      if (sheet) sheet.scrollTop = 0;
+    });
+  });
+  renderAllDataRows_();
+  if (restoreScroll > 0) {
+    const sheet = $('modalBackdrop').querySelector('.modal-sheet');
+    if (sheet) sheet.scrollTop = restoreScroll;
+  }
 }
 
 // --- iDrive QR 주행요약 회수 (F11QR v1) ---
@@ -3149,6 +3373,9 @@ async function boot() {
   document.querySelectorAll('#fuelPriceToggle [data-price-mode]').forEach((btn) => {
     btn.addEventListener('click', () => setFuelPriceMode_(btn.dataset.priceMode));
   });
+  if ($('btnAllCollectedData')) {
+    $('btnAllCollectedData').addEventListener('click', () => openAllCollectedDataModal_('all'));
+  }
 
   // Wire navigation & global controls
   document.querySelectorAll('.nav-btn').forEach((btn) => {
