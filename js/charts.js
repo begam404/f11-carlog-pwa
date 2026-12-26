@@ -118,13 +118,15 @@ export function renderUnitPriceChart(container, fuelPoints) {
   }
 
   const W = 360;
-  const H = 156; // 1탭 첫 화면(390×844)에서 FAB에 가리지 않도록 컴팩트하게
+  const H = 148; // 단가 라인 플롯 + 하단 날짜·금액 라벨 (390×844 첫 화면에서 FAB에 가리지 않게 컴팩트)
   const padL = 40;
   const padR = 14;
-  const padT = 28;
-  const padB = 30;
+  const padT = 26;
   const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
+  const plotH = 78;
+  const yBase = padT + plotH; // 104 — 단가 라인 플롯 바닥
+  const dateY = yBase + 17; // 121
+  const amtY = dateY + 14; // 135
 
   const vals = pts.map((p) => Number(p.unit_price));
   const rawMin = Math.min(...vals);
@@ -143,7 +145,6 @@ export function renderUnitPriceChart(container, fuelPoints) {
   const cxAt = (i) => padL + slot * i + slot / 2;
   const yHi = yAt(hi);
   const yMid = yAt(mid);
-  const yBase = yAt(lo);
   const font = "'Pretendard', -apple-system, sans-serif";
 
   const coords = pts.map((p, i) => ({ x: cxAt(i), y: yAt(Number(p.unit_price)), p }));
@@ -154,7 +155,6 @@ export function renderUnitPriceChart(container, fuelPoints) {
     const isLatest = i === coords.length - 1;
     const val = Number(c.p.unit_price);
     const labelY = Math.max(11, c.y - 9);
-    const dateFill = isLatest ? '#8E8E93' : '#6E6E73';
     const dot = isLatest
       ? `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="8" fill="#3E6AE1" fill-opacity="0.18"/>
          <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="4" fill="#5A82F2" stroke="#3E6AE1" stroke-width="1"/>`
@@ -162,7 +162,16 @@ export function renderUnitPriceChart(container, fuelPoints) {
     return `
       ${dot}
       <text x="${c.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" fill="${isLatest ? '#F5F5F5' : '#9A9AA1'}" font-size="${isLatest ? '12' : '11.5'}" font-weight="${isLatest ? '600' : '500'}" font-family="${font}">${formatNumber(val)}</text>
-      <text x="${c.x.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="${dateFill}" font-size="${isLatest ? '11' : '10.5'}" font-weight="500" font-family="${font}">${escapeXml(shortDate(c.p.date))}</text>
+    `;
+  }).join('');
+
+  // 날짜 + 금액 라벨(5만·9.8만·10.1만) — 금액은 날짜 바로 아래 미세 라벨 (막대 없이 라벨만)
+  const labelsSvg = pts.map((p, i) => {
+    const isLatest = i === pts.length - 1;
+    const cx = cxAt(i);
+    return `
+      <text x="${cx.toFixed(1)}" y="${dateY}" text-anchor="middle" fill="${isLatest ? '#8E8E93' : '#6E6E73'}" font-size="${isLatest ? '11' : '10.5'}" font-weight="500" font-family="${font}">${escapeXml(shortDate(p.date))}</text>
+      <text x="${cx.toFixed(1)}" y="${amtY}" text-anchor="middle" fill="${isLatest ? '#9A9AA1' : '#5C5C60'}" font-size="9.5" font-weight="500" font-family="${font}">${escapeXml(compactWon(p.amount))}</text>
     `;
   }).join('');
 
@@ -178,13 +187,14 @@ export function renderUnitPriceChart(container, fuelPoints) {
   }
 
   container.innerHTML = `
-    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="최근 주유 단가 추이 (원/L, Y축 확대)">
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="최근 주유 단가 추이 (원/L, Y축 확대) · 하단 주유금액">
       <defs>
         <linearGradient id="c1-price-area" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#3E6AE1" stop-opacity="0.24"/>
           <stop offset="100%" stop-color="#3E6AE1" stop-opacity="0"/>
         </linearGradient>
       </defs>
+      <text x="${W - padR}" y="11" text-anchor="end" fill="#6E6E73" font-size="9.5" font-weight="500" font-family="${font}">단가(원/L) · 하단: 금액</text>
       <line x1="${padL}" y1="${yHi.toFixed(1)}" x2="${W - padR}" y2="${yHi.toFixed(1)}" stroke="#1F1F23" stroke-width="1" stroke-dasharray="2 3"/>
       <line x1="${padL}" y1="${yMid.toFixed(1)}" x2="${W - padR}" y2="${yMid.toFixed(1)}" stroke="#1F1F23" stroke-width="1" stroke-dasharray="2 3"/>
       <line x1="${padL}" y1="${yBase.toFixed(1)}" x2="${W - padR}" y2="${yBase.toFixed(1)}" stroke="#262626" stroke-width="1"/>
@@ -195,6 +205,7 @@ export function renderUnitPriceChart(container, fuelPoints) {
       <path d="${areaPath}" fill="url(#c1-price-area)"/>
       <path d="${linePath}" fill="none" stroke="#3E6AE1" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
       ${dotsSvg}
+      ${labelsSvg}
     </svg>
     ${chartFootHtml(foot)}
   `;

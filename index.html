@@ -281,9 +281,12 @@
       </div>
 
       <div class="card">
-        <div class="card-header">
+        <div class="card-header has-action">
           <h2 class="card-title">최신 스캔 이력</h2>
-          <span class="card-sub num" id="obdHistoryCount">0건</span>
+          <div class="card-head-side">
+            <span class="card-sub num" id="obdHistoryCount">0건</span>
+            <button type="button" class="pill-btn" id="btnAllCollectedData" aria-haspopup="dialog">전체 보기</button>
+          </div>
         </div>
         <div id="obdHistoryList" class="list"></div>
       </div>
