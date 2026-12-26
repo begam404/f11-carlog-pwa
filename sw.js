@@ -1,10 +1,13 @@
-const CACHE_NAME = 'f11-carlog-v14';
+const CACHE_NAME = 'f11-carlog-v15';
 const APP_SHELL = [
   './',
   './index.html',
   './probe.html',
   './manifest.webmanifest',
-  './icons/icon.svg',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-maskable-512.png',
+  './icons/apple-touch-icon.png',
   './css/app.css',
   './js/config.js',
   './js/calc.js',
