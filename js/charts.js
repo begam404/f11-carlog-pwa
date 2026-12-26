@@ -118,17 +118,15 @@ export function renderUnitPriceChart(container, fuelPoints) {
   }
 
   const W = 360;
-  const H = 170; // 단가 라인 플롯 + 하단 금액 미니 막대 밴드 (390×844 첫 화면에서 FAB에 가리지 않게 컴팩트)
+  const H = 148; // 단가 라인 플롯 + 하단 날짜·금액 라벨 (390×844 첫 화면에서 FAB에 가리지 않게 컴팩트)
   const padL = 40;
   const padR = 14;
   const padT = 26;
   const plotW = W - padL - padR;
   const plotH = 78;
   const yBase = padT + plotH; // 104 — 단가 라인 플롯 바닥
-  const barBase = yBase + 22; // 126 — 금액 미니 막대 바닥 (플롯 바닥 아래 전용 밴드)
-  const barMaxH = 17; // plotH의 약 22% — 단가 선·점과 절대 겹치지 않는다
-  const dateY = barBase + 14; // 140
-  const amtY = H - 14; // 156
+  const dateY = yBase + 17; // 121
+  const amtY = dateY + 14; // 135
 
   const vals = pts.map((p) => Number(p.unit_price));
   const rawMin = Math.min(...vals);
@@ -167,19 +165,7 @@ export function renderUnitPriceChart(container, fuelPoints) {
     `;
   }).join('');
 
-  // 보조 미니 막대: 주유금액(원) — 단가 라인 플롯 아래 전용 밴드에 은은한 슬레이트 반투명 막대로 표시
-  const amounts = pts.map((p) => Math.max(0, Number(p.amount) || 0));
-  const maxAmount = Math.max(...amounts, 1);
-  const barW = Math.min(20, slot * 0.38);
-  const barsSvg = pts.map((p, i) => {
-    const isLatest = i === pts.length - 1;
-    const h = amounts[i] > 0 ? Math.max(3, (amounts[i] / maxAmount) * barMaxH) : 0;
-    if (h <= 0) return '';
-    const x = cxAt(i) - barW / 2;
-    return `<rect x="${x.toFixed(1)}" y="${(barBase - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${isLatest ? '#AEAEB2' : '#8E8E93'}" fill-opacity="${isLatest ? '0.52' : '0.30'}"/>`;
-  }).join('');
-
-  // 날짜 + 금액 라벨(5만·9.8만·10.1만) — 금액은 날짜 바로 아래 미세 라벨
+  // 날짜 + 금액 라벨(5만·9.8만·10.1만) — 금액은 날짜 바로 아래 미세 라벨 (막대 없이 라벨만)
   const labelsSvg = pts.map((p, i) => {
     const isLatest = i === pts.length - 1;
     const cx = cxAt(i);
@@ -201,14 +187,14 @@ export function renderUnitPriceChart(container, fuelPoints) {
   }
 
   container.innerHTML = `
-    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="최근 주유 단가 추이 (원/L, Y축 확대) · 하단 막대 주유금액">
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="최근 주유 단가 추이 (원/L, Y축 확대) · 하단 주유금액">
       <defs>
         <linearGradient id="c1-price-area" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#3E6AE1" stop-opacity="0.24"/>
           <stop offset="100%" stop-color="#3E6AE1" stop-opacity="0"/>
         </linearGradient>
       </defs>
-      <text x="${W - padR}" y="11" text-anchor="end" fill="#6E6E73" font-size="9.5" font-weight="500" font-family="${font}">선: 단가(원/L) · 막대: 금액(원)</text>
+      <text x="${W - padR}" y="11" text-anchor="end" fill="#6E6E73" font-size="9.5" font-weight="500" font-family="${font}">단가(원/L) · 하단: 금액</text>
       <line x1="${padL}" y1="${yHi.toFixed(1)}" x2="${W - padR}" y2="${yHi.toFixed(1)}" stroke="#1F1F23" stroke-width="1" stroke-dasharray="2 3"/>
       <line x1="${padL}" y1="${yMid.toFixed(1)}" x2="${W - padR}" y2="${yMid.toFixed(1)}" stroke="#1F1F23" stroke-width="1" stroke-dasharray="2 3"/>
       <line x1="${padL}" y1="${yBase.toFixed(1)}" x2="${W - padR}" y2="${yBase.toFixed(1)}" stroke="#262626" stroke-width="1"/>
@@ -219,8 +205,6 @@ export function renderUnitPriceChart(container, fuelPoints) {
       <path d="${areaPath}" fill="url(#c1-price-area)"/>
       <path d="${linePath}" fill="none" stroke="#3E6AE1" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
       ${dotsSvg}
-      <line x1="${padL}" y1="${barBase}" x2="${W - padR}" y2="${barBase}" stroke="#1F1F23" stroke-width="1"/>
-      ${barsSvg}
       ${labelsSvg}
     </svg>
     ${chartFootHtml(foot)}
