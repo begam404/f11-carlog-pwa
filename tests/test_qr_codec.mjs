@@ -23,7 +23,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as q from '../js/qr-codec.js';
-import { QrTripCollector, QrCameraScanner, isBarcodeDetectorSupported, decodeQrFromImageData, buildQrGalleryAttempts, decodeQrFromImageFile, QR_CAMERA_CONSTRAINTS, QR_CAMERA_FALLBACK_CONSTRAINTS, QR_CAMERA_ATTEMPTS, QR_VIDEO_READY_TIMEOUT_MS, prepareVideoElement, isVideoPlayable, describeVideoState, formatVideoDiagnostic, waitForVideoReady } from '../js/qr-scanner.js';
+import { QrTripCollector, QrCameraScanner, isBarcodeDetectorSupported, decodeQrFromImageData, buildQrGalleryAttempts, decodeQrFromImageFile, QR_CAMERA_CONSTRAINTS, QR_CAMERA_FALLBACK_CONSTRAINTS, QR_CAMERA_ATTEMPTS, QR_VIDEO_READY_TIMEOUT_MS, prepareVideoElement, isVideoPlayable, describeVideoState, formatVideoDiagnostic, waitForVideoReady, QR_CAMERA_STORAGE_KEY, QR_CAMERA_LABEL_STORAGE_KEY, QR_BLACK_FRAME_CHECK_MS, QR_BLACK_FRAME_MAX_LUMA, QR_BLACK_FRAME_AVG_LUMA, deviceCameraConstraints, isRearCameraLabel, shortCameraLabel, orderCameraCandidates, sampleVideoLuma, isBlackFrameSample, isBlackFrame } from '../js/qr-scanner.js';
 import jsQR from '../js/vendor/jsqr.js';
 import {
   addOutboxItem,
@@ -1615,4 +1615,301 @@ test('L6. waitForVideoReady — play() 즉시 호출 후 loadedmetadata 때 재�
   assert.equal(res.videoHeight, 720);
   assert.equal(res.paused, false);
   assert.equal(res.readyState, 4);
+});
+
+/* -------------------------------------------------------------------------- */
+/* M. v19 렌즈 저장·검은 화면 자동 우회·수동 렌즈 전환                                  */
+/* -------------------------------------------------------------------------- */
+class LensTrack extends FakeTrack {
+  constructor(deviceId) { super(); this.deviceId = deviceId; }
+  getSettings() { return { deviceId: this.deviceId }; }
+}
+class LensStream {
+  constructor(deviceId) { this.deviceId = deviceId; this.track = new LensTrack(deviceId); }
+  getTracks() { return [this.track]; }
+  getVideoTracks() { return [this.track]; }
+}
+class EmptyStream {
+  constructor() { this.track = new FakeTrack(); }
+  getTracks() { return [this.track]; }
+  getVideoTracks() { return [this.track]; }
+}
+
+function makeFakeStorage(init = {}) {
+  const m = new Map(Object.entries(init));
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => { m.set(k, String(v)); },
+    removeItem: (k) => { m.delete(k); }
+  };
+}
+
+const LENS_DEVICES = [
+  { kind: 'videoinput', deviceId: 'cam-front', label: 'Camera 1, Facing front, Orientation 270' },
+  { kind: 'videoinput', deviceId: 'cam-ultra', label: 'Camera 0, Facing back, Orientation 90' },
+  { kind: 'videoinput', deviceId: 'cam-wide', label: 'Camera 2, Facing back, Orientation 90' },
+  { kind: 'videoinput', deviceId: 'cam-tele', label: 'Camera 3, Facing back, Orientation 90' },
+  { kind: 'audioinput', deviceId: 'mic-1', label: 'Microphone' }
+];
+
+function exactDeviceIdOf_(constraints) {
+  return constraints && constraints.video && constraints.video.deviceId && constraints.video.deviceId.exact;
+}
+
+/**
+ * 렌즈별 가짜 카메라 하네스.
+ * - cameraFor(constraints) → { deviceId } | 'empty'(0×0 프레임 없음) | Error(throw)
+ * - blackLenses 에 든 deviceId 는 검은 프레임 표본(maxLuma 0 / avgLuma 0)
+ */
+function makeLensHarness({ cameraFor, blackLenses = new Set(), devices = LENS_DEVICES } = {}) {
+  const video = new FakeVideo();
+  video.onPlay = () => {
+    video.paused = false;
+    if (video.srcObject && video.srcObject.deviceId) {
+      setTimeout(() => {
+        if (video.srcObject && video.srcObject.deviceId) {
+          video.readyState = 4;
+          video.videoWidth = 640;
+          video.videoHeight = 480;
+          video.dispatchEvent(new Event('loadeddata'));
+        }
+      }, 5);
+    }
+  };
+  const calls = [];
+  const statuses = [];
+  const gum = async (constraints) => {
+    calls.push(constraints);
+    const res = cameraFor(constraints, calls.length);
+    if (res instanceof Error) throw res;
+    if (res === 'empty') return new EmptyStream();
+    return new LensStream(res.deviceId);
+  };
+  const enumerateDevicesFn = async () => devices;
+  const blackFrameSampler = (v) => {
+    const id = v && v.srcObject && v.srcObject.deviceId;
+    return blackLenses.has(id) ? { maxLuma: 0, avgLuma: 0 } : { maxLuma: 210, avgLuma: 120 };
+  };
+  return { video, calls, statuses, gum, enumerateDevicesFn, blackFrameSampler };
+}
+
+test('M1. v19 렌즈 라벨 분류·짧은 이름·후면 우선 정렬·검은 화면 경계값', () => {
+  assert.equal(QR_CAMERA_STORAGE_KEY, 'f11_qr_camera_device_id');
+  assert.equal(QR_CAMERA_LABEL_STORAGE_KEY, 'f11_qr_camera_label');
+  assert.equal(QR_BLACK_FRAME_CHECK_MS, 350);
+  assert.equal(QR_BLACK_FRAME_MAX_LUMA, 8);
+  assert.equal(QR_BLACK_FRAME_AVG_LUMA, 3);
+  assert.equal(isRearCameraLabel('Camera 0, Facing back, Orientation 90'), true);
+  assert.equal(isRearCameraLabel('Camera 1, Facing front, Orientation 270'), false);
+  assert.equal(isRearCameraLabel('후면 카메라'), true);
+  assert.equal(isRearCameraLabel('전면 카메라'), false);
+  assert.equal(isRearCameraLabel('back camera 2'), true);
+  assert.equal(isRearCameraLabel('USB Camera'), true, '전면 표기가 없으면 후면 후보');
+  assert.equal(shortCameraLabel('Camera 2, Facing back, Orientation 90'), '후면 2');
+  assert.equal(shortCameraLabel('Camera 1, Facing front, Orientation 270'), '전면 1');
+  assert.equal(shortCameraLabel('후면 카메라'), '후면');
+  assert.equal(shortCameraLabel('', 2), '렌즈 3');
+  assert.equal(shortCameraLabel('fake_device_0'), 'fake_device_0');
+  const ordered = orderCameraCandidates(LENS_DEVICES);
+  assert.deepEqual(ordered.map((c) => c.deviceId), ['cam-ultra', 'cam-wide', 'cam-tele', 'cam-front'], '후면 후보 우선 → 전면');
+  assert.equal(ordered[0].shortLabel, '후면 0');
+  assert.equal(ordered[0].rear, true);
+  assert.equal(ordered[3].rear, false);
+  const filtered = orderCameraCandidates([
+    { kind: 'videoinput', deviceId: '', label: 'Camera 0, Facing back' },
+    { kind: 'videoinput', deviceId: 'a', label: 'back camera' },
+    { kind: 'videoinput', deviceId: 'a', label: 'back camera' },
+    { kind: 'audioinput', deviceId: 'mic', label: 'Mic' }
+  ]);
+  assert.deepEqual(filtered.map((c) => c.deviceId), ['a'], '빈 deviceId·중복·audioinput 제외');
+  assert.equal(isBlackFrameSample({ maxLuma: 7.9, avgLuma: 2.9 }), true);
+  assert.equal(isBlackFrameSample({ maxLuma: 8, avgLuma: 0 }), false);
+  assert.equal(isBlackFrameSample({ maxLuma: 0, avgLuma: 3 }), false);
+  assert.equal(isBlackFrameSample(null), false);
+  assert.deepEqual(deviceCameraConstraints('abc'), { video: { deviceId: { exact: 'abc' } }, audio: false });
+  assert.equal(deviceCameraConstraints('abc').audio, false);
+});
+
+test('M1b. isBlackFrame — 검은 표본이 ~delayMs 간격 2회 연속일 때만 true, 첫 표본이 밝으면 지연 없이 false', async () => {
+  let calls = 0;
+  const t0 = Date.now();
+  const bright = await isBlackFrame({}, { delayMs: 80, sampler: () => { calls++; return { maxLuma: 120, avgLuma: 80 }; } });
+  assert.equal(bright, false);
+  assert.equal(calls, 1, '밝으면 한 번만 표본');
+  assert.ok(Date.now() - t0 < 60, '밝으면 지연 없음');
+  calls = 0;
+  const black = await isBlackFrame({}, { delayMs: 25, sampler: () => { calls++; return { maxLuma: 1, avgLuma: 0.5 }; } });
+  assert.equal(black, true);
+  assert.equal(calls, 2, '검으면 delayMs 뒤 두 번째 표본');
+  let n = 0;
+  const flicker = await isBlackFrame({}, { delayMs: 5, sampler: () => (++n === 1 ? { maxLuma: 0, avgLuma: 0 } : { maxLuma: 60, avgLuma: 40 }) });
+  assert.equal(flicker, false, '첫 표본만 검고 다음이 밝으면 살아 있는 렌즈');
+  assert.equal(await isBlackFrame({}, { delayMs: 5, sampler: () => null }), false, '표본을 못 얻으면 검은 화면으로 단정하지 않음');
+  assert.equal(sampleVideoLuma(null), null);
+});
+
+test('M2. v19 저장된 deviceId 를 start() 에서 가장 먼저 시도하고 성공 시 렌즈 라벨·인덱스를 상태로 알린다', async () => {
+  const storage = makeFakeStorage({
+    [QR_CAMERA_STORAGE_KEY]: 'cam-tele',
+    [QR_CAMERA_LABEL_STORAGE_KEY]: 'Camera 3, Facing back, Orientation 90'
+  });
+  const h = makeLensHarness({ cameraFor: (c) => ({ deviceId: exactDeviceIdOf_(c) || 'cam-ultra' }) });
+  const scanner = new QrCameraScanner({
+    video: h.video, readyTimeoutMs: 30, intervalMs: 1000,
+    storage, blackFrameCheckMs: 5, blackFrameSampler: h.blackFrameSampler,
+    enumerateDevicesFn: h.enumerateDevicesFn,
+    onStatus: (s) => h.statuses.push(s)
+  });
+  await withMockGetUserMedia(h.gum, async () => {
+    await scanner.start();
+    try {
+      assert.equal(h.calls.length, 1, '저장된 렌즈 하나만 시도');
+      assert.deepEqual(h.calls[0], deviceCameraConstraints('cam-tele'));
+      assert.equal(scanner.activeDeviceId, 'cam-tele');
+      assert.equal(storage.getItem(QR_CAMERA_STORAGE_KEY), 'cam-tele');
+      assert.equal(storage.getItem(QR_CAMERA_LABEL_STORAGE_KEY), 'Camera 3, Facing back, Orientation 90');
+      assert.equal(h.statuses.filter((s) => s.phase === 'cameras').length, 1, '카메라 목록 1회 통지');
+      const playing = h.statuses.filter((s) => s.phase === 'playing').pop();
+      assert.ok(playing, 'playing 상태 통지');
+      assert.equal(playing.deviceId, 'cam-tele');
+      assert.equal(playing.shortLabel, '후면 3');
+      assert.equal(playing.cameraIndex, 2, '후면 우선 정렬 [ultra, wide, tele, front] 의 3번째');
+      assert.equal(playing.cameraCount, 4);
+      assert.equal(scanner.getCameras().length, 4);
+    } finally { scanner.stop(); }
+  });
+});
+
+test('M3. v19 검은 화면 렌즈(깨진 기본 후면 카메라)는 2회 표본으로 판정해 다음 후면 deviceId 로 자동 전환·저장', async () => {
+  const storage = makeFakeStorage();
+  const h = makeLensHarness({
+    cameraFor: (c) => ({ deviceId: exactDeviceIdOf_(c) || 'cam-ultra' }), // 제네릭 기본 카메라 = 깨진 광각
+    blackLenses: new Set(['cam-ultra'])
+  });
+  const scanner = new QrCameraScanner({
+    video: h.video, readyTimeoutMs: 30, intervalMs: 1000,
+    storage, blackFrameCheckMs: 5, blackFrameSampler: h.blackFrameSampler,
+    enumerateDevicesFn: h.enumerateDevicesFn,
+    onStatus: (s) => h.statuses.push(s)
+  });
+  await withMockGetUserMedia(h.gum, async () => {
+    await scanner.start();
+    try {
+      assert.equal(h.calls.length, 2, '제네릭 1회(깨진 기본 카메라) → 다음 후면 렌즈 1회');
+      assert.deepEqual(h.calls[0], QR_CAMERA_CONSTRAINTS, '1차는 v17 제네릭 제약');
+      assert.equal(exactDeviceIdOf_(h.calls[0]), undefined);
+      assert.equal(exactDeviceIdOf_(h.calls[1]), 'cam-wide', '깨진 cam-ultra 는 건너뛰고 다음 후면 cam-wide');
+      assert.deepEqual(h.calls[1], { video: { deviceId: { exact: 'cam-wide' } }, audio: false });
+      assert.equal(scanner.activeDeviceId, 'cam-wide');
+      assert.equal(storage.getItem(QR_CAMERA_STORAGE_KEY), 'cam-wide');
+      assert.equal(storage.getItem(QR_CAMERA_LABEL_STORAGE_KEY), 'Camera 2, Facing back, Orientation 90');
+      const blackRetry = h.statuses.find((s) => s.phase === 'retrying' && s.reason === 'black-frame');
+      assert.ok(blackRetry, '검은 화면 자동 전환 상태 통지');
+      assert.equal(blackRetry.diagnostic.blackFrame, true);
+      assert.equal(blackRetry.deviceId, 'cam-ultra');
+      const playing = h.statuses.filter((s) => s.phase === 'playing').pop();
+      assert.equal(playing.deviceId, 'cam-wide');
+      assert.equal(playing.shortLabel, '후면 2');
+    } finally { scanner.stop(); }
+  });
+});
+
+test('M4. v19 0×0 으로 멈춘 저장 렌즈 → 다른 후면 deviceId 로 자동 전진(검은 렌즈도 건너뜀)', async () => {
+  const storage = makeFakeStorage({ [QR_CAMERA_STORAGE_KEY]: 'cam-saved' });
+  const devices = [
+    ...LENS_DEVICES,
+    { kind: 'videoinput', deviceId: 'cam-saved', label: 'Camera 4, Facing back, Orientation 90' }
+  ];
+  const h = makeLensHarness({
+    devices,
+    blackLenses: new Set(['cam-ultra']),
+    cameraFor: (c) => {
+      const id = exactDeviceIdOf_(c);
+      if (!id) return 'empty';                 // 제네릭 제약은 0×0
+      if (id === 'cam-saved') return 'empty';  // 저장 렌즈도 0×0 으로 멈춤
+      return { deviceId: id };
+    }
+  });
+  const scanner = new QrCameraScanner({
+    video: h.video, readyTimeoutMs: 20, intervalMs: 1000,
+    storage, blackFrameCheckMs: 5, blackFrameSampler: h.blackFrameSampler,
+    enumerateDevicesFn: h.enumerateDevicesFn,
+    onStatus: (s) => h.statuses.push(s)
+  });
+  await withMockGetUserMedia(h.gum, async () => {
+    await scanner.start();
+    try {
+      assert.deepEqual(h.calls.map(exactDeviceIdOf_), ['cam-saved', 'cam-ultra', 'cam-wide']);
+      assert.equal(scanner.activeDeviceId, 'cam-wide');
+      assert.equal(storage.getItem(QR_CAMERA_STORAGE_KEY), 'cam-wide', '실제로 영상이 나온 렌즈로 저장 갱신');
+      const retries = h.statuses.filter((s) => s.phase === 'retrying').map((s) => s.reason);
+      assert.ok(retries.includes('no-frames'), '0×0 재시도 통지');
+      assert.ok(retries.includes('black-frame'), '검은 렌즈 재시도 통지');
+    } finally { scanner.stop(); }
+  });
+});
+
+test('M5. v19 switchCamera() — 다음 videoinput 으로 순환 전환하고 성공한 렌즈를 localStorage 에 저장', async () => {
+  const storage = makeFakeStorage({ [QR_CAMERA_STORAGE_KEY]: 'cam-wide' });
+  const h = makeLensHarness({ cameraFor: (c) => ({ deviceId: exactDeviceIdOf_(c) || 'cam-wide' }) });
+  const scanner = new QrCameraScanner({
+    video: h.video, readyTimeoutMs: 30, intervalMs: 1000,
+    storage, blackFrameCheckMs: 5, blackFrameSampler: h.blackFrameSampler,
+    enumerateDevicesFn: h.enumerateDevicesFn,
+    onStatus: (s) => h.statuses.push(s)
+  });
+  await withMockGetUserMedia(h.gum, async () => {
+    await scanner.start();
+    try {
+      assert.equal(scanner.activeDeviceId, 'cam-wide');
+      // 후면 우선 정렬: [cam-ultra, cam-wide, cam-tele, cam-front] → 다음은 cam-tele
+      let info = await scanner.switchCamera();
+      assert.equal(info.deviceId, 'cam-tele');
+      assert.equal(info.cameraIndex, 2);
+      assert.equal(info.shortLabel, '후면 3');
+      assert.equal(storage.getItem(QR_CAMERA_STORAGE_KEY), 'cam-tele');
+      assert.equal(storage.getItem(QR_CAMERA_LABEL_STORAGE_KEY), 'Camera 3, Facing back, Orientation 90');
+      assert.deepEqual(h.calls[h.calls.length - 1], deviceCameraConstraints('cam-tele'));
+      // cam-tele → cam-front → cam-ultra → cam-wide 순환
+      info = await scanner.switchCamera();
+      assert.equal(info.deviceId, 'cam-front');
+      assert.equal(storage.getItem(QR_CAMERA_STORAGE_KEY), 'cam-front');
+      info = await scanner.switchCamera();
+      assert.equal(info.deviceId, 'cam-ultra');
+      info = await scanner.switchCamera();
+      assert.equal(info.deviceId, 'cam-wide');
+      assert.equal(storage.getItem(QR_CAMERA_STORAGE_KEY), 'cam-wide');
+      assert.equal(scanner.isRunning, true);
+      // selectCamera(deviceId) — 지정 렌즈로 바로 전환
+      info = await scanner.selectCamera('cam-tele');
+      assert.equal(info.deviceId, 'cam-tele');
+      assert.equal(storage.getItem(QR_CAMERA_STORAGE_KEY), 'cam-tele');
+    } finally { scanner.stop(); }
+  });
+});
+
+test('M6. v19 switchCamera() 가 깨진 렌즈(검은 화면)로 넘어가면 다음 렌즈로 자동 우회하고 실제 동작 렌즈를 저장', async () => {
+  const storage = makeFakeStorage({ [QR_CAMERA_STORAGE_KEY]: 'cam-front' });
+  const h = makeLensHarness({
+    cameraFor: (c) => ({ deviceId: exactDeviceIdOf_(c) || 'cam-wide' }),
+    blackLenses: new Set(['cam-ultra'])
+  });
+  const scanner = new QrCameraScanner({
+    video: h.video, readyTimeoutMs: 30, intervalMs: 1000,
+    storage, blackFrameCheckMs: 5, blackFrameSampler: h.blackFrameSampler,
+    enumerateDevicesFn: h.enumerateDevicesFn,
+    onStatus: (s) => h.statuses.push(s)
+  });
+  await withMockGetUserMedia(h.gum, async () => {
+    await scanner.start();
+    try {
+      assert.equal(scanner.activeDeviceId, 'cam-front');
+      // cam-front(마지막) 다음은 cam-ultra(검은 렌즈) → 자동 우회 cam-wide
+      const info = await scanner.switchCamera();
+      assert.equal(info.deviceId, 'cam-wide');
+      assert.equal(storage.getItem(QR_CAMERA_STORAGE_KEY), 'cam-wide');
+      assert.deepEqual(h.calls.map(exactDeviceIdOf_).slice(-2), ['cam-ultra', 'cam-wide']);
+      assert.ok(h.statuses.some((s) => s.phase === 'retrying' && s.reason === 'black-frame' && s.deviceId === 'cam-ultra'));
+    } finally { scanner.stop(); }
+  });
 });

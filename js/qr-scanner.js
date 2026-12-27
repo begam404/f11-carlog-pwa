@@ -3,6 +3,10 @@
  * + 다중 페이지 수집기(QrTripCollector).
  *
  * - 카메라: getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } })
+ * - v19: 마지막으로 정상 재생된 `deviceId` 를 localStorage(`f11_qr_camera_device_id`)에 저장해 start() 때 가장 먼저 시도하고,
+ *   실패(0×0·검은 화면)하면 enumerateDevices() 의 뒤쪽 카메라(후면 후보 우선 → 나머지 videoinput)를 deviceId 로 차례로 시도한다.
+ *   삼성 깨진 렌즈처럼 videoWidth>0 이어도 완전히 검은 프레임(maxLuma<8 && avgLuma<3, ~350ms 간격 2회 연속)은
+ *   죽은 렌즈로 보고 다음 렌즈로 자동 전환한다. 수동 전환(`switchCamera()`/`selectCamera()`)도 같은 저장소를 갱신한다.
  * - BarcodeDetector 는 런타임에 `qr_code` 지원을 확인한 뒤에만 우선 사용, 미지원/예외 시 `js/vendor/jsqr.js`(Apache-2.0) 폴백.
  * - V14-M(73×73) 최적화: 중앙 정사각형 크롭 + 최대 1024px 스케일링, canvas getContext('2d', { willReadFrequently: true }),
  *   jsQR(..., { inversionAttempts: 'attemptBoth' }).
@@ -35,6 +39,139 @@ export const QR_VIDEO_STALL_MS = 2500;
 export const QR_CROP_MAX_SIDE = 1024;
 export const QR_SCAN_INTERVAL_MS = 160;
 export const QR_DUP_EMIT_THROTTLE_MS = 900;
+
+/* -------------------------------------------------------------------------- */
+/* v19 렌즈 저장·자동 우회·검은 화면 판정                                            */
+/* -------------------------------------------------------------------------- */
+export const QR_CAMERA_STORAGE_KEY = 'f11_qr_camera_device_id';
+export const QR_CAMERA_LABEL_STORAGE_KEY = 'f11_qr_camera_label';
+export const QR_BLACK_FRAME_CHECK_MS = 350;
+export const QR_BLACK_FRAME_MAX_LUMA = 8;
+export const QR_BLACK_FRAME_AVG_LUMA = 3;
+export const QR_LUMA_SAMPLE_SIZE = 32;
+
+const CAMERA_REAR_LABEL_RE = /back|rear|environment|후면|facing back/i;
+const CAMERA_FRONT_LABEL_RE = /front|user|전면|facing front/i;
+
+/** deviceId 하나만 정확히 지정하는 카메라 제약 (`{ video: { deviceId: { exact } }, audio: false }`). */
+export function deviceCameraConstraints(deviceId) {
+  return Object.freeze({
+    video: Object.freeze({ deviceId: Object.freeze({ exact: deviceId }) }),
+    audio: false
+  });
+}
+
+/**
+ * 후면(환경) 카메라 후보인지 라벨로 판정한다.
+ * back/rear/environment/후면/facing back 이 있으면 후면, front/user/전면/facing front 만 있으면 전면,
+ * 표기가 없으면 전면은 아니므로 후면 후보로 본다.
+ */
+export function isRearCameraLabel(label) {
+  const s = String(label || '');
+  if (CAMERA_REAR_LABEL_RE.test(s)) return true;
+  return !CAMERA_FRONT_LABEL_RE.test(s);
+}
+
+/** 상태줄·선택 목록에 쓰는 짧은 렌즈 이름 (예: `후면 2`, `전면 1`, `렌즈 3`, 그 밖의 라벨은 짧게 자른 원문). */
+export function shortCameraLabel(label, index = 0) {
+  const raw = String(label || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return `렌즈 ${index + 1}`;
+  const front = CAMERA_FRONT_LABEL_RE.test(raw);
+  const rear = CAMERA_REAR_LABEL_RE.test(raw);
+  if (!front && !rear) return raw.length > 18 ? `${raw.slice(0, 17)}…` : raw;
+  const facing = rear && !front ? '후면' : (front && !rear ? '전면' : '렌즈');
+  const num = raw.match(/\d+/);
+  return num ? `${facing} ${num[0]}` : facing;
+}
+
+/**
+ * enumerateDevices() 결과에서 videoinput 만 골라 중복·빈 deviceId 를 버리고 시도 순서로 정렬한다.
+ * 후면 후보(라벨 근거)를 먼저, 전면·판별 불가 등 나머지 videoinput 은 뒤에 둔다.
+ * @returns {Array<{deviceId:string, label:string, shortLabel:string, rear:boolean}>}
+ */
+export function orderCameraCandidates(devices) {
+  const seen = new Set();
+  const normalized = [];
+  for (const d of Array.isArray(devices) ? devices : []) {
+    if (!d || typeof d !== 'object') continue;
+    if (d.kind && d.kind !== 'videoinput') continue;
+    const deviceId = String(d.deviceId || '');
+    if (!deviceId || seen.has(deviceId)) continue;
+    seen.add(deviceId);
+    const label = String(d.label || '');
+    normalized.push({
+      deviceId,
+      label,
+      shortLabel: shortCameraLabel(label, normalized.length),
+      rear: isRearCameraLabel(label)
+    });
+  }
+  return [...normalized.filter((c) => c.rear), ...normalized.filter((c) => !c.rear)];
+}
+
+/** 32×32 정도의 작은 캔버스로 현재 영상 프레임의 밝기(최대·평균 luma 0~255)를 잰다. 잴 수 없으면 null. */
+export function sampleVideoLuma(video, { size = QR_LUMA_SAMPLE_SIZE, doc = null, canvas = null } = {}) {
+  if (!video || !video.videoWidth || !video.videoHeight) return null;
+  const d = doc || (typeof document !== 'undefined' ? document : null);
+  if (!d || typeof d.createElement !== 'function') return null;
+  try {
+    let c = canvas;
+    if (!c) c = d.createElement('canvas');
+    if (c.width !== size || c.height !== size) { c.width = size; c.height = size; }
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    if (!ctx || typeof ctx.drawImage !== 'function' || typeof ctx.getImageData !== 'function') return null;
+    ctx.drawImage(video, 0, 0, size, size);
+    const data = ctx.getImageData(0, 0, size, size).data;
+    let max = 0;
+    let sum = 0;
+    const count = size * size;
+    for (let i = 0; i < data.length; i += 4) {
+      const luma = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      if (luma > max) max = luma;
+      sum += luma;
+    }
+    return { maxLuma: max, avgLuma: sum / count };
+  } catch {
+    return null;
+  }
+}
+
+/** 표본이 완전히 검은 화면인지 (maxLuma < 8 && avgLuma < 3). */
+export function isBlackFrameSample(sample) {
+  return Boolean(sample) &&
+    Number(sample.maxLuma) < QR_BLACK_FRAME_MAX_LUMA &&
+    Number(sample.avgLuma) < QR_BLACK_FRAME_AVG_LUMA;
+}
+
+/**
+ * 깨진 렌즈(검은 화면) 판정: 지금 표본이 검고, delayMs(~350ms) 뒤 두 번째 표본도 검으면 true.
+ * 첫 표본이 밝으면 즉시 false. 캔버스를 쓸 수 없어 표본을 못 얻으면 false.
+ */
+export async function isBlackFrame(video, { delayMs = QR_BLACK_FRAME_CHECK_MS, sampler = null } = {}) {
+  const take = typeof sampler === 'function' ? sampler : (v) => sampleVideoLuma(v, { size: QR_LUMA_SAMPLE_SIZE });
+  let first = null;
+  try { first = await take(video); } catch { first = null; }
+  if (!isBlackFrameSample(first)) return false;
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, delayMs)));
+  let second = null;
+  try { second = await take(video); } catch { second = null; }
+  return isBlackFrameSample(second);
+}
+
+function defaultCameraStorage_() {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch { return null; }
+}
+
+function readStreamDeviceId_(stream) {
+  try {
+    const tracks = stream && typeof stream.getVideoTracks === 'function' ? stream.getVideoTracks() : [];
+    const track = Array.isArray(tracks) && tracks.length ? tracks[0] : null;
+    const settings = track && typeof track.getSettings === 'function' ? track.getSettings() : null;
+    return settings && settings.deviceId ? String(settings.deviceId) : '';
+  } catch { return ''; }
+}
 
 /* -------------------------------------------------------------------------- */
 /* 다중 페이지 수집기                                                            */
@@ -196,7 +333,13 @@ export class QrCameraScanner {
     readyTimeoutMs = QR_VIDEO_READY_TIMEOUT_MS,
     stallMs = QR_VIDEO_STALL_MS,
     constraints = null,
-    onStatus = null
+    onStatus = null,
+    storage = undefined,
+    deviceIdKey = QR_CAMERA_STORAGE_KEY,
+    labelKey = QR_CAMERA_LABEL_STORAGE_KEY,
+    blackFrameCheckMs = QR_BLACK_FRAME_CHECK_MS,
+    blackFrameSampler = null,
+    enumerateDevicesFn = null
   } = {}) {
     this.video = video;
     this.onDetect = onDetect;
@@ -207,6 +350,20 @@ export class QrCameraScanner {
     this.readyTimeoutMs = readyTimeoutMs;
     this.stallMs = stallMs;
     this.constraints = Array.isArray(constraints) && constraints.length ? constraints : QR_CAMERA_ATTEMPTS;
+    this.storage = storage === undefined ? defaultCameraStorage_() : storage;
+    this.deviceIdKey = deviceIdKey;
+    this.labelKey = labelKey;
+    this.blackFrameCheckMs = blackFrameCheckMs;
+    this.blackFrameSampler = blackFrameSampler;
+    this.enumerateDevicesFn = enumerateDevicesFn;
+
+    this.cameras = [];              // [{ deviceId, label, shortLabel, rear }] — 후면 후보 우선 정렬
+    this.activeDeviceId = '';       // 지금 실제로 재생 중인 카메라 deviceId
+    this.activeCameraLabel = '';
+    this._forcedDeviceId = null;    // selectCamera() 로 지정한 다음 start() 우선 deviceId
+    this._triedDeviceIds = new Set();
+    this._enumerated = false;
+    this._lumaCanvas = null;
 
     this.stream = null;
     this._playError = null;
@@ -247,23 +404,69 @@ export class QrCameraScanner {
     this._playError = null;
     this._stalledSince = 0;
     this._stallReported = false;
-    const attempts = this.constraints;
+    this.cameras = [];
+    this.activeDeviceId = '';
+    this.activeCameraLabel = '';
+    this._triedDeviceIds = new Set();
+    this._enumerated = false;
+
+    // v19: 강제 전환(selectCamera) → 저장된 마지막 성공 deviceId → v17 제네릭 제약 → 나머지 렌즈 deviceId
+    const forced = this._forcedDeviceId;
+    this._forcedDeviceId = null;
+    const queue = [];
+    const genericAttempts = this.constraints.map((c) => ({ kind: 'generic', constraints: c }));
+    if (forced) {
+      this._triedDeviceIds.add(forced);
+      await this._enqueueDeviceAttempts_(queue);
+      if (!this.running) return;
+      queue.unshift(this._deviceAttempt_(forced));
+      queue.push(...genericAttempts);
+    } else {
+      const savedId = this._readSavedCameraId_();
+      if (savedId) queue.push(this._deviceAttempt_(savedId, this._readSavedCameraLabel_()));
+      queue.push(...genericAttempts);
+    }
+
+    let attemptNo = 0;
     let lastDiagnostic = null;
     let attached = false;
+    const markTried = (deviceId) => {
+      if (!deviceId) return;
+      this._triedDeviceIds.add(deviceId);
+      for (let i = queue.length - 1; i >= 0; i--) {
+        if (queue[i].kind === 'device' && queue[i].deviceId === deviceId) queue.splice(i, 1);
+      }
+    };
+
     try {
-      for (let i = 0; i < attempts.length; i++) {
-        this._emitStatus({ phase: 'requesting', attempt: i + 1, attempts: attempts.length });
+      while (this.running) {
+        const attempt = queue.shift();
+        if (!attempt) break;
+        attemptNo++;
+        if (attempt.kind === 'device') this._triedDeviceIds.add(attempt.deviceId);
+        this._emitStatus({
+          phase: 'requesting', attempt: attemptNo, attempts: attemptNo + queue.length,
+          ...(attempt.deviceId ? { deviceId: attempt.deviceId } : {})
+        });
+
         let stream;
         try {
-          stream = await navigator.mediaDevices.getUserMedia(attempts[i]);
+          stream = await navigator.mediaDevices.getUserMedia(attempt.constraints);
         } catch (err) {
           if (!this.running) return;
-          if (i < attempts.length - 1 && canRetryGetUserMedia_(err)) {
-            this._emitStatus({
-              phase: 'retrying', attempt: i + 1, attempts: attempts.length,
-              error: { name: (err && err.name) || '', message: (err && err.message) || '' }
-            });
-            continue;
+          if (canRetryGetUserMedia_(err)) {
+            // 첫 실패라면 권한이 아직 없을 수 있다 — 열면 deviceId 후보가 채워지고, 아니면 빈 목록으로 남는다
+            if (!this._enumerated) await this._enqueueDeviceAttempts_(queue);
+            if (!this.running) return;
+            if (queue.length > 0) {
+              this._emitStatus({
+                phase: 'retrying', attempt: attemptNo, attempts: attemptNo + queue.length,
+                error: { name: (err && err.name) || '', message: (err && err.message) || '' },
+                reason: 'gum-error',
+                ...(attempt.deviceId ? { deviceId: attempt.deviceId } : {})
+              });
+              continue;
+            }
           }
           throw err;
         }
@@ -273,6 +476,14 @@ export class QrCameraScanner {
           return;
         }
 
+        // 권한이 허용된 직후: 카메라 목록을 확보해 deviceId 후보를 남은 제네릭 제약보다 먼저 시도한다.
+        if (!this._enumerated) {
+          await this._enqueueDeviceAttempts_(queue);
+          if (!this.running) { stopStreamTracks(stream); return; }
+        }
+        const actualDeviceId = readStreamDeviceId_(stream) || attempt.deviceId || '';
+        if (attempt.kind === 'device' && actualDeviceId) markTried(actualDeviceId);
+
         // srcObject 대입 *전에* muted/defaultMuted/playsinline/autoplay 를 모두 세팅한다.
         // (Android Chrome WebAPK 는 순서가 어긋나면 검은 화면으로 멈춘다)
         this._bindStream(stream);
@@ -280,18 +491,41 @@ export class QrCameraScanner {
         const diag = await waitForVideoReady(this.video, { timeoutMs: this.readyTimeoutMs });
         if (!this.running) { this.stop(); return; }
         this._playError = diag.playError || null;
-        if (diag.ok) { lastDiagnostic = null; attached = true; break; }
+        if (diag.ok) {
+          // v19: 프레임 크기가 있어도 완전히 검은 렌즈(삼성 깨진 광각 등)는 죽은 렌즈로 본다
+          const black = await this._isVideoBlack_(this.video);
+          if (!this.running) { this.stop(); return; }
+          if (!black) {
+            this._activateCamera_(stream, attempt);
+            attached = true;
+            break;
+          }
+          markTried(actualDeviceId);
+          lastDiagnostic = { ...describeVideoState(this.video, this._playError), blackFrame: true };
+          this._emitStatus({
+            phase: 'retrying', attempt: attemptNo, attempts: attemptNo + queue.length,
+            diagnostic: lastDiagnostic, reason: 'black-frame',
+            ...(actualDeviceId ? { deviceId: actualDeviceId } : {})
+          });
+          this._unbindStream();
+          continue;
+        }
 
-        // 스트림은 열렸는데 프레임이 0×0/일시정지면 이 스트림을 정리하고 더 단순한 제약으로 폴백
+        // 스트림은 열렸는데 프레임이 0×0/일시정지면 이 스트림을 정리하고 다음 후보(단순 제약·다른 렌즈)로
+        markTried(actualDeviceId);
         lastDiagnostic = diag;
-        this._emitStatus({ phase: 'retrying', attempt: i + 1, attempts: attempts.length, diagnostic: diag });
+        this._emitStatus({
+          phase: 'retrying', attempt: attemptNo, attempts: attemptNo + queue.length,
+          diagnostic: diag, reason: 'no-frames',
+          ...(actualDeviceId ? { deviceId: actualDeviceId } : {})
+        });
         this._unbindStream();
       }
       if (!this.running) { this.stop(); return; }
       if (!attached) {
         const diag = lastDiagnostic || describeVideoState(this.video, this._playError);
         const err = Object.assign(
-          new Error(`카메라 영상이 들어오지 않습니다 (${formatVideoDiagnostic(diag)})`),
+          new Error(`카메라 영상이 들어오지 않습니다 (${formatVideoDiagnostic(diag)})${diag && diag.blackFrame ? ' · 검은 화면' : ''}`),
           { code: 'VIDEO_NO_FRAMES', diagnostic: diag }
         );
         this._emitStatus({ phase: 'failed', diagnostic: diag });
@@ -305,12 +539,149 @@ export class QrCameraScanner {
       }
       await this._initDetector();
       if (!this.running) return;
-      this._emitStatus({ phase: 'playing' });
+      this._emitStatus({ phase: 'playing', ...this.getCameraStatus() });
       this._schedule();
     } catch (err) {
       this.stop();
       throw err;
     }
+  }
+
+  /* ------------------------------------------------------------------------ */
+  /* v19: 렌즈 저장·열거·전환                                                       */
+  /* ------------------------------------------------------------------------ */
+  _readSavedCameraId_() {
+    try { return (this.storage && this.storage.getItem(this.deviceIdKey)) || ''; } catch { return ''; }
+  }
+
+  _readSavedCameraLabel_() {
+    try { return (this.storage && this.storage.getItem(this.labelKey)) || ''; } catch { return ''; }
+  }
+
+  _saveWorkingCamera_(deviceId, label) {
+    try {
+      if (this.storage && deviceId) this.storage.setItem(this.deviceIdKey, String(deviceId));
+      if (this.storage && label) this.storage.setItem(this.labelKey, String(label));
+    } catch { /* 저장소 불가(사생활 보호 모드 등)는 무시 */ }
+  }
+
+  _deviceAttempt_(deviceId, label = '', shortLabel = '') {
+    return {
+      kind: 'device',
+      deviceId,
+      label: label || '',
+      shortLabel: shortLabel || '',
+      constraints: deviceCameraConstraints(deviceId)
+    };
+  }
+
+  /** 지금까지 확인된 videoinput 카메라 목록(후면 후보 우선). */
+  getCameras() {
+    return (this.cameras || []).map((c, i) => ({
+      index: i, deviceId: c.deviceId, label: c.label, shortLabel: c.shortLabel, rear: c.rear
+    }));
+  }
+
+  /** 상태줄 표시용: 현재 렌즈 deviceId·라벨·인덱스·전체 개수 */
+  getCameraStatus() {
+    const cameras = this.getCameras();
+    const idx = cameras.findIndex((c) => c.deviceId === this.activeDeviceId);
+    const cam = idx >= 0 ? cameras[idx] : null;
+    const label = this.activeCameraLabel || (cam ? cam.label : '');
+    return {
+      deviceId: this.activeDeviceId || '',
+      label,
+      shortLabel: cam ? cam.shortLabel : shortCameraLabel(label, idx >= 0 ? idx : 0),
+      cameraIndex: idx,
+      cameraCount: cameras.length,
+      cameras
+    };
+  }
+
+  /** enumerateDevices() 를 다시 읽어 카메라 목록을 갱신한다. */
+  async refreshCameras() {
+    await this._enumerateCameras_();
+    return this.getCameras();
+  }
+
+  /** 다음 videoinput 카메라로 순환 전환한다(스캐너 재시작 + 성공한 렌즈를 localStorage 에 저장). */
+  async switchCamera() {
+    const before = this.activeDeviceId;
+    const cams = (this.cameras && this.cameras.length) ? this.cameras : await this._enumerateCameras_();
+    if (!cams.length) return null;
+    const idx = cams.findIndex((c) => c.deviceId === before);
+    const next = cams[(idx + 1) % cams.length];
+    return this.selectCamera(next.deviceId);
+  }
+
+  /** 지정한 deviceId 렌즈로 스캐너를 다시 시작한다. 실패(검은 화면·0×0)하면 다음 렌즈로 자동 우회한다. */
+  async selectCamera(deviceId) {
+    if (!deviceId) return null;
+    this.stop();
+    this._forcedDeviceId = deviceId;
+    await this.start();
+    return this.getCameraStatus();
+  }
+
+  async _enumerateCameras_() {
+    let inputs = [];
+    try {
+      const fn = this.enumerateDevicesFn ||
+        (typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === 'function'
+          ? () => navigator.mediaDevices.enumerateDevices()
+          : null);
+      if (fn) {
+        const all = await fn();
+        inputs = (Array.isArray(all) ? all : []).filter((d) => d && d.kind === 'videoinput');
+      }
+    } catch { inputs = []; }
+    const next = orderCameraCandidates(inputs);
+    const sig = (list) => (list || []).map((c) => `${c.deviceId}|${c.label}`).join('\n');
+    const changed = sig(next) !== sig(this.cameras);
+    this.cameras = next;
+    this._enumerated = next.length > 0;
+    if (changed) {
+      this._emitStatus({ phase: 'cameras', cameras: this.getCameras(), activeDeviceId: this.activeDeviceId });
+    }
+    return next;
+  }
+
+  async _enqueueDeviceAttempts_(queue) {
+    await this._enumerateCameras_();
+    const queued = new Set(queue.filter((a) => a.kind === 'device').map((a) => a.deviceId));
+    const extra = [];
+    for (const c of this.cameras) {
+      if (!c.deviceId || this._triedDeviceIds.has(c.deviceId) || queued.has(c.deviceId)) continue;
+      queued.add(c.deviceId);
+      extra.push(this._deviceAttempt_(c.deviceId, c.label, c.shortLabel));
+    }
+    if (extra.length) queue.unshift(...extra);
+    return extra.length;
+  }
+
+  async _isVideoBlack_(video) {
+    if (!video) return false;
+    let sampler = this.blackFrameSampler;
+    if (!sampler) {
+      if (typeof document === 'undefined' || typeof document.createElement !== 'function') return false;
+      try {
+        if (!this._lumaCanvas) this._lumaCanvas = document.createElement('canvas');
+      } catch { return false; }
+      sampler = (v) => sampleVideoLuma(v, { size: QR_LUMA_SAMPLE_SIZE, canvas: this._lumaCanvas });
+    }
+    try { return await isBlackFrame(video, { delayMs: this.blackFrameCheckMs, sampler }); }
+    catch { return false; }
+  }
+
+  _activateCamera_(stream, attempt) {
+    let deviceId = attempt.deviceId || '';
+    const trackId = readStreamDeviceId_(stream);
+    if (trackId) deviceId = trackId;
+    const cam = (this.cameras || []).find((c) => c.deviceId === deviceId) || null;
+    this.activeDeviceId = deviceId;
+    this.activeCameraLabel = (cam && cam.label) || attempt.label || '';
+    // 실제로 밝은 프레임이 나온 렌즈만 저장한다
+    if (deviceId) this._saveWorkingCamera_(deviceId, this.activeCameraLabel);
   }
 
   _emitStatus(info) {
@@ -486,6 +857,10 @@ export class QrCameraScanner {
     if (this.bufferCanvas) {
       try { this.bufferCanvas.width = 0; this.bufferCanvas.height = 0; } catch { /* noop */ }
     }
+    if (this._lumaCanvas) {
+      try { this._lumaCanvas.width = 0; this._lumaCanvas.height = 0; } catch { /* noop */ }
+    }
+    this._lumaCanvas = null;
     this.bufferCanvas = null;
     this.ctx = null;
     this.detector = null;
@@ -496,6 +871,9 @@ export class QrCameraScanner {
     this._scanning = false;
     this._lastText = '';
     this._lastAt = 0;
+    this._enumerated = false;
+    this.activeDeviceId = '';
+    this.activeCameraLabel = '';
   }
 }
 
@@ -668,6 +1046,8 @@ function canRetryGetUserMedia_(err) {
   const name = err && err.name;
   return name === 'OverconstrainedError' ||
     name === 'ConstraintNotSatisfiedError' ||
+    name === 'NotFoundError' ||
+    name === 'DevicesNotFoundError' ||
     name === 'TypeError' ||
     name === 'AbortError' ||
     name === 'NotReadableError';
