@@ -833,6 +833,23 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   margin-bottom: 10px;
 }
 .qr-video { display: block; width: 100%; height: auto; aspect-ratio: 1 / 1; min-height: 220px; object-fit: cover; background: #000000; position: relative; z-index: 1; }
+/* v19 QR 스캔 렌즈 전환 바 — 비디오 아래 · Tesla dark cockpit (1.5px 선 아이콘, 이모지 0) */
+.qr-lens-bar { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; flex-wrap: wrap; }
+.qr-lens-switch { flex: 0 0 auto; }
+.qr-cam-select {
+  flex: 1 1 110px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-ctl);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+}
+.qr-cam-select:focus { outline: none; border-color: var(--blue); }
+.qr-lens-meta { margin-left: auto; font-size: 10.5px; color: var(--text-mute); letter-spacing: 0.01em; white-space: nowrap; }
 .qr-status-box {
   background: var(--panel-2);
   border: 1px solid var(--border);
