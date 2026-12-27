@@ -7,8 +7,13 @@
  * 2. Project Settings -> Script Properties -> add `API_TOKEN` (strong random secret).
  *    (Optional: add `SHEET_ID` if running as standalone script.)
  * 3. Run `setupSheets()` once to create & format the 4 tabs.
+ *    (Upgrading an existing 28-col template sheet: run `migrateObdHeaders()` once —
+ *     it only backfills missing template headers and refuses mismatched schemas like live v2.0 28-col.)
  * 4. Deploy -> New deployment -> Web app -> Execute as: Me, Who has access: Anyone.
  * 5. Enter the Web App URL and `API_TOKEN` into the PWA Settings modal.
+ *
+ * Read-only AI summary: POST { token, action: 'get_health_summary' }
+ * (v18: merged from Antigravity 71f7cdf — repo template only, not the live v2.0 Apps Script.)
  */
 
 var TABS = {
@@ -74,7 +79,75 @@ function setupSheets() {
       .setFontWeight('bold');
     sh.setFrozenRows(1);
   });
+  migrateObdHeaders_();
   return { ok: true, message: '4 tabs initialized' };
+}
+
+/**
+ * Safely backfill missing OBD스캔 header columns (e.g. upgrading a 28-col template sheet
+ * to this file's 44-col template) without altering any existing data rows.
+ *
+ * Safety guard: every non-blank header already in row 1 must match the template column at
+ * the same index. The live v2.0 sheet uses a different canonical 28-col schema
+ * (`tx_id`, `scanned_at`, `source`, ... — see SHEET_SCHEMA.md §1), so running this against
+ * it returns { ok:false, skipped:true, code:'SCHEMA_MISMATCH' } and changes nothing.
+ */
+function migrateObdHeaders() {
+  return migrateObdHeaders_();
+}
+
+function migrateObdHeaders_() {
+  var ss = getSpreadsheet_();
+  var sh = ss.getSheetByName(TABS.OBD);
+  if (!sh) return { ok: false, error: 'OBD스캔 sheet not found' };
+  var cols = HEADERS[TABS.OBD];
+  var maxCol = Math.max(sh.getLastColumn(), cols.length);
+  var firstRow = sh.getRange(1, 1, 1, maxCol).getValues()[0];
+
+  var hasHeader = false;
+  var j;
+  for (j = 0; j < firstRow.length; j++) {
+    if (!isBlankVal_(firstRow[j])) { hasHeader = true; break; }
+  }
+  if (!hasHeader) {
+    sh.getRange(1, 1, 1, cols.length).setValues([cols]);
+    formatObdHeaderRow_(sh, cols.length);
+    return { ok: true, added: cols.length, totalCols: cols.length };
+  }
+
+  for (j = 0; j < firstRow.length; j++) {
+    var h = String(firstRow[j] === null || firstRow[j] === undefined ? '' : firstRow[j]).trim();
+    if (!h) continue;
+    if (j >= cols.length || h !== cols[j]) {
+      return {
+        ok: false,
+        skipped: true,
+        code: 'SCHEMA_MISMATCH',
+        error: 'OBD스캔 헤더가 44열 템플릿과 다릅니다(예: 라이브 v2.0 28열). 덮어쓰지 않고 건너뜁니다.',
+        column: j + 1,
+        found: h,
+        expected: j < cols.length ? cols[j] : ''
+      };
+    }
+  }
+
+  var added = 0;
+  for (var i = 0; i < cols.length; i++) {
+    if (isBlankVal_(firstRow[i])) {
+      sh.getRange(1, i + 1).setValue(cols[i]);
+      added++;
+    }
+  }
+  if (added > 0) formatObdHeaderRow_(sh, cols.length);
+  return { ok: true, added: added, totalCols: cols.length };
+}
+
+function formatObdHeaderRow_(sh, colCount) {
+  sh.getRange(1, 1, 1, colCount)
+    .setBackground('#0b111b')
+    .setFontColor('#f1f5f9')
+    .setFontWeight('bold');
+  sh.setFrozenRows(1);
 }
 
 function jsonResponse_(obj) {
@@ -183,6 +256,9 @@ function doPost(e) {
         recalls: readSheetObjects_(ss, TABS.RECALLS),
         obdScans: readSheetObjects_(ss, TABS.OBD)
       });
+    }
+    if (action === 'get_health_summary') {
+      return jsonResponse_(buildHealthSummary_(ss));
     }
 
     // All mutations run under ScriptLock
@@ -322,6 +398,9 @@ function normalizeObdPayload_(scan) {
   if (isBlankVal_(out.fuel_level_pct) && !isBlankVal_(out.fuel_pct)) out.fuel_level_pct = out.fuel_pct;
   if (isBlankVal_(out.egs_oil_c) && !isBlankVal_(out.atf_c)) out.egs_oil_c = out.atf_c;
   if (isBlankVal_(out.dpf_soot_g) && !isBlankVal_(out.dpf_soot)) out.dpf_soot_g = out.dpf_soot;
+  if (isBlankVal_(out.egt_pre_dpf_c) && !isBlankVal_(out.max_egt_c)) out.egt_pre_dpf_c = out.max_egt_c;
+  if (isBlankVal_(out.boost_bar) && !isBlankVal_(out.max_boost_bar)) out.boost_bar = out.max_boost_bar;
+  if (isBlankVal_(out.battery_v) && !isBlankVal_(out.avg_batt_v)) out.battery_v = out.avg_batt_v;
   if (isBlankVal_(out.dtc_stored) && !isBlankVal_(out.dtc_codes)) out.dtc_stored = out.dtc_codes;
   if (isBlankVal_(out.adapter) && out.source === 'nbt_most2_trip') out.adapter = 'HU_NBT MOST2 + CDS';
   if (!isBlankVal_(out.dpf_regen_interrupted)) {
@@ -386,6 +465,97 @@ function handleBulkImport_(ss, payload) {
   }
 
   return { ok: true, inserted: inserted };
+}
+
+/**
+ * Lightweight read-only summary for AI assistants (피클·뮤즈).
+ * Aggregates recent 10 scans, DPF/battery health, fuel prices, total spend, and open recalls
+ * (merged from Antigravity 71f7cdf; works on this file's 4-tab template schema).
+ */
+function toNumOrNull_(v) {
+  if (isBlankVal_(v)) return null;
+  var n = Number(v);
+  return isNaN(n) ? null : n;
+}
+
+function buildHealthSummary_(ss) {
+  var records = readSheetObjects_(ss, TABS.RECORDS).filter(function(r) { return !r.deleted_at; });
+  var cycles = readSheetObjects_(ss, TABS.CYCLES);
+  var recalls = readSheetObjects_(ss, TABS.RECALLS);
+  var scans = readSheetObjects_(ss, TABS.OBD);
+
+  var maxOdo = 0;
+  var totalSpend = 0;
+  var fuelPrices = [];
+  records.sort(function(a, b) { return String(b.date || '').localeCompare(String(a.date || '')); });
+  records.forEach(function(r) {
+    var odo = toNumOrNull_(r.odometer_km);
+    if (odo !== null && odo > maxOdo) maxOdo = odo;
+    var amt = toNumOrNull_(r.amount);
+    if (amt !== null && amt > 0) totalSpend += amt;
+    if (String(r.category || '') === '주유') {
+      var up = toNumOrNull_(r.unit_price);
+      if (up !== null && up > 0) fuelPrices.push(up);
+    }
+  });
+  var avgPrice = fuelPrices.length
+    ? Math.round(fuelPrices.reduce(function(s, p) { return s + p; }, 0) / fuelPrices.length)
+    : null;
+
+  var recentScans = scans.slice().sort(function(a, b) {
+    return String(b.timestamp || '').localeCompare(String(a.timestamp || ''));
+  }).slice(0, 10);
+
+  var idleSum = 0, idleCnt = 0, loadSum = 0, loadCnt = 0;
+  var minBatt = null;
+  var interrupted = 0;
+  recentScans.forEach(function(s) {
+    var di = toNumOrNull_(s.diffp_idle_hpa);
+    var dl = toNumOrNull_(s.diffp_load_hpa);
+    var mb = toNumOrNull_(s.min_batt_v);
+    if (di !== null) { idleSum += di; idleCnt++; }
+    if (dl !== null) { loadSum += dl; loadCnt++; }
+    if (mb !== null && (minBatt === null || mb < minBatt)) minBatt = mb;
+    var ri = String(s.dpf_regen_interrupted || '').toUpperCase();
+    if (ri === 'TRUE' || ri === '1') interrupted++;
+  });
+  var latest = recentScans.length ? recentScans[0] : null;
+  var openRecalls = recalls.filter(function(rc) {
+    return rc.status === '미완료' || rc.status === '예약';
+  }).length;
+
+  return {
+    ok: true,
+    serverTime: new Date().toISOString(),
+    vehicle: {
+      maxOdometerKm: maxOdo || null,
+      recordCount: records.length,
+      totalSpendKrw: Math.round(totalSpend)
+    },
+    fuel: {
+      latestPrice: fuelPrices.length ? fuelPrices[0] : null,
+      avgPrice: avgPrice,
+      recentFillCount: fuelPrices.length
+    },
+    dpfBatterySummary: {
+      recentTripCount: recentScans.length,
+      latestTimestamp: latest ? (latest.timestamp || '') : '',
+      latestFuelL: latest ? toNumOrNull_(latest.fuel_l) : null,
+      latestFuelPct: latest ? toNumOrNull_(latest.fuel_level_pct) : null,
+      latestDpfSootG: latest ? toNumOrNull_(latest.dpf_soot_g) : null,
+      latestDpfAshG: latest ? toNumOrNull_(latest.dpf_ash_g) : null,
+      latestDpfDistSinceKm: latest ? toNumOrNull_(latest.dpf_dist_since_km) : null,
+      latestDpfAvgRegenKm: latest ? toNumOrNull_(latest.dpf_avg_regen_km) : null,
+      avgDiffpIdleHpa: idleCnt ? Math.round((idleSum / idleCnt) * 10) / 10 : null,
+      avgDiffpLoadHpa: loadCnt ? Math.round((loadSum / loadCnt) * 10) / 10 : null,
+      minBattV: minBatt,
+      interruptedRegenCount: interrupted
+    },
+    maintenance: {
+      cyclesCount: cycles.length,
+      openRecalls: openRecalls
+    }
+  };
 }
 
 /**

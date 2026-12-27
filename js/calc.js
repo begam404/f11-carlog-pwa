@@ -368,6 +368,69 @@ export function previewFuelEntry(draft, records, tankCapacityL = VEHICLE_DEFAULT
 }
 
 /**
+ * 직전 QR/iDrive 주행요약(F11QR v1)의 연료 잔량 힌트 (v18).
+ * - `obdScans`(로컬 QR 행·시트 동기화 행)과 `qrTrips`(IndexedDB 회수함 payload) 양쪽을 본다.
+ * - source 가 `nbt_most2_trip` 인 주행요약만 사용한다(BLE 스캔 잔량 등은 제외).
+ * - 같은 tx_id 는 한 번만 세고, scanned_at/timestamp(없으면 received_at) 최신순으로 고른다.
+ * - pct 는 fuel_pct → fuel_level_pct 순, 둘 다 없고 fuel_l 만 있으면 탱크 용량 대비 % 로 환산.
+ * - 사용자 입력(`fAfterPct` 등)을 자동으로 덮어쓰지 않는다 — 제안 표시용 값만 돌려준다.
+ */
+export function findLatestTripFuelHint(obdScans, qrTrips = [], tankCapacityL = VEHICLE_DEFAULTS.tankCapacityL) {
+  const tankRaw = toNumberOrNull(tankCapacityL);
+  const tank = tankRaw !== null && tankRaw > 0 ? tankRaw : VEHICLE_DEFAULTS.tankCapacityL;
+  const byKey = new Map();
+  let anon = 0;
+
+  const consider = (src, fallbackStamp = '', fallbackTx = '') => {
+    if (!src || typeof src !== 'object') return;
+    const source = String(src.source || '').trim();
+    if (source && source !== 'nbt_most2_trip') return;
+    const fuelL = toNumberOrNull(src.fuel_l);
+    const pct = toNumberOrNull(src.fuel_pct) ?? toNumberOrNull(src.fuel_level_pct);
+    if (fuelL === null && pct === null) return;
+    const txId = String(src.tx_id || fallbackTx || '').trim();
+    const key = txId || `__anon_${anon++}`;
+    const stamp = String(src.scanned_at || src.timestamp || fallbackStamp || '').trim();
+    const prev = byKey.get(key);
+    if (prev) {
+      // 같은 tx_id 의 다른 사본(로컬 OBD 행 ↔ qr_trips payload)은 빈 값만 보충한다
+      if (prev.fuelL === null && fuelL !== null) prev.fuelL = fuelL;
+      if (prev.pctRaw === null && pct !== null) prev.pctRaw = pct;
+      if (!prev.stamp && stamp) prev.stamp = stamp;
+      return;
+    }
+    byKey.set(key, { fuelL, pctRaw: pct, stamp, txId });
+  };
+
+  for (const s of obdScans || []) consider(s);
+  for (const rec of qrTrips || []) {
+    if (rec && rec.payload) consider(rec.payload, rec.received_at || '', rec.tx_id || '');
+  }
+
+  const cands = Array.from(byKey.values());
+  if (!cands.length) return null;
+  cands.sort((a, b) => b.stamp.localeCompare(a.stamp) || b.txId.localeCompare(a.txId));
+  const top = cands[0];
+
+  const pct = top.pctRaw !== null
+    ? Math.max(0, Math.min(100, top.pctRaw))
+    : (top.fuelL !== null ? Math.min(100, Math.max(0, Math.round((top.fuelL / tank) * 1000) / 10)) : null);
+  const litersToFull = top.fuelL !== null
+    ? Math.max(0, Math.round((tank - top.fuelL) * 10) / 10)
+    : (pct !== null ? Math.max(0, Math.round(((100 - pct) / 100) * tank * 10) / 10) : null);
+
+  return {
+    fuelL: top.fuelL,
+    pct,
+    litersToFull,
+    tankL: tank,
+    stamp: top.stamp,
+    dateLabel: top.stamp ? formatKstTimestamp_(top.stamp) : KST_MISSING_LABEL,
+    txId: top.txId
+  };
+}
+
+/**
  * Parse MM-DD into { month, day }.
  */
 function parseMmDd(mmdd) {

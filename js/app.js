@@ -12,6 +12,7 @@ import {
 import {
   computeFuelMetrics,
   previewFuelEntry,
+  findLatestTripFuelHint,
   computeCycleStatuses,
   computeSpendSummary,
   collectCategories,
@@ -31,6 +32,15 @@ import {
   renderFuelPriceChart,
   renderCategorySpendChart
 } from './charts.js';
+import {
+  computeMonthlySpend,
+  computeCostPerKm,
+  computeUpcomingBudget,
+  renderReportHeadHtml,
+  renderMonthlySpendChart,
+  renderPerKmHtml,
+  renderForecastHtml
+} from './reports.js';
 import { buildSeedData } from './seed.js';
 import {
   getSetting,
@@ -682,6 +692,7 @@ function renderTabFuel() {
     });
   }
   renderTollCard_();
+  renderSpendReport_();
 
   // Category filter chips (dynamic categories from Sheet supported)
   const cats = ['전체', ...collectCategories(DEFAULT_CATEGORIES, state.records)];
@@ -757,6 +768,24 @@ function renderTabFuel() {
       if (rec) openRecordModal(rec);
     });
   });
+}
+
+/* v18: 유지비 리포트 카드 — 월별 추이 · km당 비용 · 향후 6개월 예상 */
+function renderSpendReport_() {
+  if (!$('reportCard')) return;
+  const monthly = computeMonthlySpend(state.records, 12);
+  const costPerKm = computeCostPerKm(state.records, 12);
+  const budget = computeUpcomingBudget(state.cycleStatuses, state.records);
+
+  const head = $('reportHead');
+  if (head) head.innerHTML = renderReportHeadHtml(monthly);
+  renderMonthlySpendChart($('monthlySpendChart'), monthly);
+  const perKm = $('reportPerKm');
+  if (perKm) perKm.innerHTML = renderPerKmHtml(costPerKm);
+  const forecast = $('reportForecast');
+  if (forecast) forecast.innerHTML = renderForecastHtml(budget);
+  const sub = $('reportPeriodSub');
+  if (sub) sub.textContent = monthly.annualTotal > 0 ? `${monthly.activeMonths}개월 지출` : '최근 12개월';
 }
 
 function isCriticalCycle(item) {
@@ -2812,6 +2841,8 @@ function openRecordModal(existing = null) {
     memo: '',
     recall_id: ''
   };
+  // v18: 새 주유 기록이면 직전 QR 주행요약의 잔량(fuel_l / fuel_pct)을 힌트로 제안한다 (사용자가 누를 때만 적용)
+  const tripFuelHint = isEdit ? null : findLatestTripFuelHint(state.obdScans, state.qrTrips, state.settings.tankCapacityL);
 
   const catOptions = cats.map((c) => `<option value="${esc(c)}" ${c === rec.category ? 'selected' : ''}>${esc(c)}</option>`).join('');
   // 교환주기에 없는 기존 part_code(예: Muse 수집품 'TOLL')는 수정 저장 시 유실되지 않게 그대로 보존한다
@@ -2877,6 +2908,7 @@ function openRecordModal(existing = null) {
             </label>
           </div>
         </div>
+        <div id="fuelHintRow" class="fuel-hint hidden" role="status"></div>
         <div id="fuelPreviewBox" class="preview-box">
           잔량%를 직접 입력하거나 '가득 채움'을 체크.
         </div>
@@ -2911,6 +2943,42 @@ function openRecordModal(existing = null) {
     const isCustom = $('fCategory').value === '__custom__';
     $('fCustomCatWrap').classList.toggle('hidden', !isCustom);
     $('fuelFieldsWrap').classList.toggle('hidden', $('fCategory').value !== '주유');
+    renderFuelHint();
+  };
+
+  // v18: 직전 주행요약 잔량 제안 — 값은 절대 자동으로 덮어쓰지 않고 [잔량 적용]을 누를 때만 반영한다
+  const renderFuelHint = () => {
+    const row = $('fuelHintRow');
+    if (!row) return;
+    if (!tripFuelHint || $('fCategory').value !== '주유') {
+      row.classList.add('hidden');
+      return;
+    }
+    const parts = [];
+    if (tripFuelHint.fuelL !== null) parts.push(`${tripFuelHint.fuelL}L`);
+    if (tripFuelHint.pct !== null) parts.push(`${tripFuelHint.pct}%`);
+    row.innerHTML = `
+      <div class="fuel-hint-main">
+        <div class="fuel-hint-top">
+          <span class="fuel-hint-label">직전 주행요약 잔량</span>
+          <span class="fuel-hint-stamp num">${esc(tripFuelHint.dateLabel)}</span>
+        </div>
+        <div class="fuel-hint-value num">${esc(parts.join(' · ') || '-')}${tripFuelHint.litersToFull !== null ? `<span class="fuel-hint-tofull"> · 가득까지 약 ${tripFuelHint.litersToFull}L</span>` : ''}</div>
+      </div>
+      ${tripFuelHint.pct !== null ? '<button type="button" class="pill-btn" id="btnApplyFuelHint">잔량 적용</button>' : ''}
+    `;
+    row.classList.remove('hidden');
+    const applyBtn = $('btnApplyFuelHint');
+    if (applyBtn) {
+      applyBtn.addEventListener('click', () => {
+        const applyPct = Math.max(0, Math.min(100, Math.round(tripFuelHint.pct)));
+        $('fAfterPct').value = String(applyPct);
+        $('fIsFull').checked = applyPct >= 98;
+        applyBtn.textContent = '적용됨';
+        applyBtn.disabled = true;
+        updateAutoCalc('hint');
+      });
+    }
   };
 
   const updateAutoCalc = (changed) => {
@@ -2955,6 +3023,7 @@ function openRecordModal(existing = null) {
     $(id).addEventListener('input', () => updateAutoCalc(id === 'fAmount' ? 'amount' : (id === 'fLiters' ? 'liters' : 'unit')));
   });
   updateAutoCalc('init');
+  renderFuelHint();
 
   if (isEdit) {
     $('btnDeleteRec').addEventListener('click', async () => {
@@ -3922,8 +3991,8 @@ async function boot() {
     return {
       scan_id: `trip_${Date.now()}_${fallbackIdx}`,
       tx_id: txId,
-      timestamp: t.scanned_at || t.timestamp || new Date().toISOString(),
-      odometer_km: odo !== null ? odo : state.settings.currentOdometerKm,
+      timestamp: t.scanned_at || t.timestamp || '',
+      odometer_km: odo !== null ? odo : null, // v18(AG 71f7cdf 이식): P0 계약 — 결측 주행거리를 현재 주행거리로 덮어쓰지 않고 null 유지
       adapter: t.adapter || 'HU_NBT MOST2 + CDS',
       vin: t.vin || state.settings.vin || '',
       rpm: t.rpm ?? '',
