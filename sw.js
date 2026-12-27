@@ -1,4 +1,4 @@
-const CACHE_NAME = 'f11-carlog-v17';
+const CACHE_NAME = 'f11-carlog-v18';
 const APP_SHELL = [
   './',
   './index.html',
@@ -13,6 +13,7 @@ const APP_SHELL = [
   './js/config.js',
   './js/calc.js',
   './js/charts.js',
+  './js/reports.js',
   './js/seed.js',
   './js/storage.js',
   './js/api.js',

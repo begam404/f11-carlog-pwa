@@ -1102,3 +1102,131 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .spend-row.tappable:focus-visible { outline: none; }
 .spend-row.tappable:focus-visible .spend-top > span:first-child { color: var(--blue-hi); }
 .spend-row.tappable .chev { display: inline-block; vertical-align: -2px; margin-left: 2px; color: var(--text-mute); }
+
+/* -------------------------------------------------------------------------- */
+/* v18: 유지비 리포트 (월별 추이 · km당 비용 · 향후 6개월 예상)                     */
+/* -------------------------------------------------------------------------- */
+.report-headline { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.report-headline-main { min-width: 0; }
+.report-kicker { font-size: 10.5px; font-weight: 500; color: var(--text-dim); letter-spacing: 0.01em; line-height: 1.2; }
+.report-total {
+  margin-top: 5px;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.report-headline-side { flex: 0 0 auto; text-align: right; min-width: 0; }
+.report-avg {
+  margin-top: 5px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.1;
+  color: #D6D6DC;
+  white-space: nowrap;
+}
+.report-legend { margin-top: 8px; gap: 4px 10px; font-size: 10.5px; }
+.report-legend strong { color: var(--text); font-weight: 600; }
+.report-section-title {
+  margin: 14px 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
+.report-section-title .report-forecast-total { margin: 0; letter-spacing: -0.02em; }
+.report-kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.report-kpi {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 9px 10px;
+  min-width: 0;
+}
+.report-kpi-label {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.report-kpi-val {
+  margin-top: 4px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.report-kpi-val .unit { margin-left: 1px; font-size: 11px; font-weight: 500; color: var(--text-dim); }
+.report-kpi-meta {
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--text-mute);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.report-forecast-total {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--amber);
+  white-space: nowrap;
+}
+.report-forecast-sub { margin-top: -4px; font-size: 10.5px; color: var(--text-mute); }
+.report-forecast-list { margin-top: 4px; display: flex; flex-direction: column; }
+.report-forecast-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 34px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+.report-forecast-item:last-child { border-bottom: none; padding-bottom: 2px; }
+.report-forecast-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text);
+}
+.report-forecast-name .badge { flex: 0 0 auto; }
+.report-forecast-item-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.report-forecast-amt { flex: 0 0 auto; font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; }
+.report-forecast-amt.is-unknown { font-weight: 500; color: var(--text-mute); }
+.report-empty { padding: 10px 4px 4px; text-align: left; font-size: 11.5px; }
+
+/* v18: 주유 잔량 자동 제안 (직전 QR 주행요약 fuel_l / fuel_pct) */
+.fuel-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(62, 106, 225, 0.08);
+  border: 1px solid rgba(62, 106, 225, 0.32);
+  border-radius: var(--radius-card);
+  padding: 9px 11px;
+  margin-bottom: 10px;
+}
+.fuel-hint-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.fuel-hint-top { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.fuel-hint-label { font-size: 10.5px; font-weight: 600; color: #9DB4F5; letter-spacing: 0.01em; white-space: nowrap; }
+.fuel-hint-stamp { font-size: 10px; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fuel-hint-value { font-size: 12.5px; font-weight: 600; color: var(--text); line-height: 1.25; }
+.fuel-hint-tofull { font-size: 11px; font-weight: 500; color: var(--text-dim); }
+.fuel-hint .pill-btn { flex: 0 0 auto; height: 30px; padding: 0 10px; }
+.fuel-hint .pill-btn:disabled { opacity: 0.65; color: var(--text-dim); cursor: default; }

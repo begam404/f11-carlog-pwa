@@ -3,6 +3,8 @@
 > **운영 기준 (2026-12-24)** — 실제 운영 시트는 `v2.0` **(5탭: `설정`·`기록`·`교환주기`·`리콜`·`OBD스캔`)** 이고, 라이브 Apps Script `F11 차계부 API`(배포 **버전 3**)는 시트 1행의 **실제 헤더 이름을 읽어 동작하는 적응형 코드**입니다. `OBD스캔`은 **28열 확정 스키마**이며 `normalizeObdPayload_` 별칭 정규화가 들어 있습니다.
 >
 > ⚠️ **이 레포의 [`gas/Code.gs`](./Code.gs)는 초기 v1(4탭) 템플릿입니다. 라이브 Apps Script에 그대로 덮어쓰지 마세요.** 덮어쓰면 28열 `OBD스캔`, 별칭 정규화, 헤더 기반 적응 쓰기, 교환주기 수식 보호가 사라집니다. v1 설명은 아래 §4에 참고용으로만 남겼습니다.
+>
+> **v18 덧붙임**: 레포 템플릿 `gas/Code.gs` 에 Antigravity 71f7cdf 의 `migrateObdHeaders()`(구 28열 템플릿 → 44열 헤더 안전 보충)와 `get_health_summary`(읽기 전용 상태 요약)를 병합했습니다. 라이브 Apps Script에는 자동 반영되지 않으며, 반영하려면 Apps Script 편집기에서 수동 복사·배포가 필요합니다. `migrateObdHeaders()` 를 라이브 v2.0 28열 시트에 실행하면 헤더가 템플릿과 달라 `{ ok:false, skipped:true, code:'SCHEMA_MISMATCH' }` 로 거부하고 아무것도 바꾸지 않습니다.
 
 ---
 
@@ -164,6 +166,7 @@ PWA·OBD 로거·HU_NBT 주행요약이 보내는 구/신 필드명을 시트 �
   3. 소모품/행정 일정은 반드시 `part_code`를 채워 주세요 (`ENG_OIL`, `TAX_CAR`, `INS_AUTO`, `INSP_BIENNIAL` 등).
   4. `OBD스캔`은 직접 손대지 말고 `append_obd` API로만 추가하세요 (`tx_id` 멱등성·`raw_json` 보존).
 - 액션 목록(라이브): `sync_all`(= `bootstrap`), `append_record`(= `addRecord`), `update_record`, `delete_record`, `check_maintenance`(= `checkTodo`), `upsert_cycle`(= `addCycle`/`updateCycle`), `update_recall`, `append_obd`(= `addObd`), `bulk_import`, `ping`.
+- 템플릿 `gas/Code.gs`(v18) 액션 목록: 위에 더해 읽기 전용 `get_health_summary` — 최근 10건 스캔 요약, DPF·배터리 통계, 최신/평균 유가, 총 누적 지출(`totalSpendKrw`), 미완료 리콜 수(`openRecalls`)를 반환합니다. 템플릿 `normalizeObdPayload_` 는 `max_egt_c → egt_pre_dpf_c`, `max_boost_bar → boost_bar`, `avg_batt_v → battery_v` 별칭도 보충합니다.
 
 ---
 

@@ -8,15 +8,15 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>차계부</title>
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=17">
-  <link rel="icon" type="image/png" sizes="512x512" href="./icons/icon-512.png?v=17">
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=17">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=18">
+  <link rel="icon" type="image/png" sizes="512x512" href="./icons/icon-512.png?v=18">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=18">
   <link rel="stylesheet" href="./css/app.css">
 </head>
 <body>
   <!-- v16 시작 화면: 화이트 스튜디오 F11 전체 화면 (아이콘·문구 없음). 앱 셸 준비 후 app.js 가 페이드아웃 -->
   <div id="appSplash" class="app-splash" aria-hidden="true">
-    <img class="app-splash-car" src="./icons/splash-f11.jpg?v=17" alt="" decoding="async" fetchpriority="high">
+    <img class="app-splash-car" src="./icons/splash-f11.jpg?v=18" alt="" decoding="async" fetchpriority="high">
   </div>
   <header class="app-header">
     <div class="header-row">
@@ -100,6 +100,19 @@
         </div>
         <div id="categorySpendChart"></div>
         <div class="field-hint" id="zeroCostNote" style="margin-top:8px"></div>
+      </div>
+
+      <!-- v18: 유지비 리포트 (월별 추이 · km당 비용 · 향후 6개월 예상) -->
+      <div class="card" id="reportCard">
+        <div class="card-header">
+          <h2 class="card-title">유지비 리포트</h2>
+          <span class="card-sub num" id="reportPeriodSub">최근 12개월</span>
+        </div>
+        <div id="reportHead"></div>
+        <div id="monthlySpendChart" class="chart-wrap"></div>
+        <div class="report-section-title">km당 비용</div>
+        <div id="reportPerKm"></div>
+        <div id="reportForecast"></div>
       </div>
 
       <div class="card" id="highwayCard">
