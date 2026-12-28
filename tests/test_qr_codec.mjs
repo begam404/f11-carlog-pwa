@@ -77,7 +77,7 @@ const EMPTY_TRIP = {
 function mkTrip(overrides = {}) {
   const t = { ...EMPTY_TRIP, ...overrides };
   // 결정론적 파생 필드 (설계서 §3)
-  const fuelPct = t.fuel_l === null ? null : Math.round(Math.max(0, Math.min(100, (t.fuel_l / q.F11QR_FUEL_TANK_L) * 100)) * 10) / 10;
+  const fuelPct = t.fuel_l === null ? null : Math.round(Math.max(0, Math.min(100, (t.fuel_l / 70) * 100)) * 10) / 10;
   const boost = t.max_boost_bar !== null ? t.max_boost_bar : (t.last_boost_bar !== null ? t.last_boost_bar : null);
   const avgBatt = t.has_batt_cnt === 1 ? t.battery_v : null;
   const rawJson = JSON.stringify({
@@ -239,7 +239,7 @@ test('B1. tests/qr_vectors.json — 벡터 2건 원본 trip → QR 문자열/프
   assert.equal(V2.decoded_trip.dpf_soot_g, 0); // null 과 0 구분
   assert.equal(V2.decoded_trip.dpf_soot, 0);
   assert.equal(V2.decoded_trip.avg_batt_v, null); // has_batt_cnt=0
-  assert.equal(V2.decoded_trip.fuel_pct, 27.6);
+  assert.equal(V2.decoded_trip.fuel_pct, 26.4);
   assert.equal(V2.decoded_trip.odometer_km, null);
 });
 
@@ -363,13 +363,15 @@ test('C5. dpf_valid 0/1 · has_batt_cnt 0/1 · cold_start · dpf_regen_interrupt
   assert.equal(roundtrip(nullAsh).trip.memo, 'trip 1km 1m, samples 3, ash -g, since -/-km');
 });
 
-test('C6. fuel_pct = clamp((fuel_l / 67) * 100, 0, 100) 소수 1자리 복원 (v22 실측 만충 67L)', () => {
-  assert.equal(q.F11QR_FUEL_TANK_L, 67);
+// 공용 F11QR v1/v2 와이어 계약(F11QR_V1.md / V2.md): 복원 파생 fuel_pct = clamp((fuel_l / 70) * 100, 0, 100) 소수 1자리 (공칭 70L).
+// 앱 레이어 탱크 기본값(VEHICLE_DEFAULTS.tankCapacityL = 67, 실측 만충 기준)과는 분리되어 있다 — QR 계약은 70L 유지 (v22 검수 P1 원복).
+test('C6. fuel_pct = clamp((fuel_l / 70) * 100, 0, 100) 소수 1자리 복원', () => {
+  assert.equal(q.F11QR_FUEL_TANK_L, 70);
   const cases = [
-    [42.5, 63.4],
-    [41.2, 61.5],
-    [18.5, 27.6],
-    [67, 100],
+    [42.5, 60.7],
+    [41.2, 58.9],
+    [18.5, 26.4],
+    [70, 100],
     [100, 100],
     [0, 0],
     [0.1, 0.1]

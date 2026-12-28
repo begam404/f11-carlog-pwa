@@ -56,8 +56,18 @@ export function diffDays(fromDate, toDate) {
 export function addMonthsStr(dateStr, months) {
   const d = parseLocalDate(dateStr);
   if (!d || !Number.isFinite(months)) return '';
-  const target = new Date(d.getFullYear(), d.getMonth() + Math.round(months), d.getDate(), 12, 0, 0, 0);
-  return normalizeDateStr(target);
+  // 순수 연/월/일 정수 계산 + 목표 월 말일 클램핑.
+  // JS Date 월 가감은 말일 오버플로가 난다(예: 2026-12-31 -3m → 2026-10-01, 2026-05-31 -3m → 2026-03-03,
+  // 윤년 2024-05-31 -3m → 2024-03-03). 목표 월의 말일로 클램핑해 12-31 -3m → 09-30, 05-31 -3m → 02-28/02-29.
+  const y = d.getFullYear();
+  const m = d.getMonth() + 1; // 1..12
+  const day = d.getDate();
+  const total = y * 12 + (m - 1) + Math.round(months);
+  const ty = Math.floor(total / 12);
+  const tm = ((total % 12) + 12) % 12 + 1; // 1..12
+  const lastDay = new Date(Date.UTC(ty, tm, 0)).getUTCDate(); // tm(1-based)월의 말일
+  const td = Math.min(day, lastDay);
+  return `${ty}-${String(tm).padStart(2, '0')}-${String(td).padStart(2, '0')}`;
 }
 
 export function addDaysStr(dateStr, days) {

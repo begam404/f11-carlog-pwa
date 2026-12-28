@@ -52,7 +52,7 @@
  *
  * 결정론적 복원
  *   source = 'nbt_most2_trip', adapter = 'HU_NBT MOST2 + CDS', odometer_km = null, dtc_codes = ""
- *   fuel_pct = clamp((fuel_l / 67) * 100, 0, 100) 소수 1자리(실측 만충 탱크 67L, 공칭 70L — v22), avg_batt_v = has_batt_cnt ? battery_v : null
+ *   fuel_pct = clamp((fuel_l / 70) * 100, 0, 100) 소수 1자리, avg_batt_v = has_batt_cnt ? battery_v : null
  *   boost_bar = max_boost_bar(있으면) ?? last_boost_bar ?? null
  *   dpf_soot = dpf_soot_g, raw_json / memo 는 아래 buildDecodedTrip 참고
  *
@@ -78,7 +78,7 @@ export const F11QR_MAX_BATCH_ID = 0xFFFFFFFF;
 export const F11QR_BITMAP_RESERVED_MASK = 0xFC000000; // bits 26..31
 export const F11QR_FLAGS_RESERVED_MASK = 0xF0; // bits 4..7
 export const F11QR_MAX_EPOCH_SEC = 4102444800; // 2100-01-01T00:00:00Z
-export const F11QR_FUEL_TANK_L = 67; // v22: 실측 만충 기준 67L (공칭 70L) — 복원 파생 fuel_pct 계산에만 사용, QR 바이트에는 미포함
+export const F11QR_FUEL_TANK_L = 70;
 
 /** 현무 님 확정 tx_id 정규식 (보안 강화: 별도 선두 '-'·'.' 및 '..' 거부는 validateTxId 참조) */
 export const F11QR_TX_ID_RE = /^(nbt_\d{8}_\d{6}_\d{1,7}|nbt_boot_\d{1,7}_\d{1,6}|[A-Za-z0-9_.-]{4,47})$/;

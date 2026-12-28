@@ -4,11 +4,11 @@
  * 실행: `node --test tests/test_v22.mjs`
  * 구성:
  *   A. reports.js — computeRangeReport (연 단위·구간 경계 inclusive·윤년 02-29·미래 예정 분리·빈 구간)
- *   B. reports.js — resolveYearRange / resolvePresetRange / renderRangeReportHtml / renderScheduledSplitHtml
+ *   B. reports.js — resolveYearRange / resolvePresetRange (월말 클램핑 경계 포함) / renderRangeReportHtml / renderScheduledSplitHtml
  *   C. calc.js — computeRecordPage (15건 + 더 보기 15건씩 · 필터 리셋)
  *   D. calc.js — sortCyclesWithSnoozeLast / isSnoozedCycle (미루기 항목 최하단)
  *   E. calc.js — buildNotableLogItems (눈에 띄는 로그 → OBD 스냅샷 인덱스/ID·리콜 ID 매핑)
- *   F. 실측 만충 탱크 67L 기본값 (config.js · findLatestTripFuelHint)
+ *   F. 탱크 기본값 분리 — 앱 설정·잔량 제안 67L · F11QR 공용 와이어 계약 F11QR_FUEL_TANK_L 70L
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,7 +28,8 @@ import {
   sortCyclesWithSnoozeLast,
   isSnoozedCycle,
   buildNotableLogItems,
-  findLatestTripFuelHint
+  findLatestTripFuelHint,
+  addMonthsStr
 } from '../js/calc.js';
 import { VEHICLE_DEFAULTS } from '../js/config.js';
 import { F11QR_FUEL_TANK_L } from '../js/qr-codec.js';
@@ -216,6 +217,13 @@ test('B1. resolveYearRange / resolvePresetRange — 올해·작년·최근 3개�
   assert.deepEqual(resolvePresetRange('all', [], TODAY), { start: '2026-01-01', end: '2026-12-28' });
   // 연도 경계를 넘는 최근 3개월 (1월 15일 기준 → 전년 10월 16일)
   assert.deepEqual(resolvePresetRange('recent3m', [], '2026-01-15'), { start: '2025-10-16', end: '2026-01-15' });
+  // 월말 오버플로 회귀 방지 — JS Date 월 가감 대신 목표 월 말일 클램핑 (진또리·닷 P2)
+  assert.equal(addMonthsStr('2026-12-31', -3), '2026-09-30');
+  assert.equal(addMonthsStr('2026-05-31', -3), '2026-02-28');
+  assert.equal(addMonthsStr('2024-05-31', -3), '2024-02-29'); // 윤년 02-29
+  assert.deepEqual(resolvePresetRange('recent3m', [], '2026-12-31'), { start: '2026-10-01', end: '2026-12-31' });
+  assert.deepEqual(resolvePresetRange('recent3m', [], '2026-05-31'), { start: '2026-03-01', end: '2026-05-31' });
+  assert.deepEqual(resolvePresetRange('recent3m', [], '2024-05-31'), { start: '2024-03-01', end: '2024-05-31' });
 });
 
 test('B2. renderRangeReportHtml — 총 지출·기간·확정/예정 분리·카테고리 비율 막대·km당·월별 차트', () => {
@@ -486,12 +494,14 @@ test('E2. buildNotableLogItems — limit 5 · 6건 이상이면 최신 5건만 �
 });
 
 /* -------------------------------------------------------------------------- */
-/* F. 실측 만충 탱크 67L                                                          */
+/* F. 탱크 기본값 분리 — 앱 67L · F11QR 공용 계약 70L                              */
 /* -------------------------------------------------------------------------- */
 
-test('F1. 탱크 기본값 67L (공칭 70L) — VEHICLE_DEFAULTS · F11QR_FUEL_TANK_L · 잔량 제안 기본값', () => {
+test('F1. 앱 탱크 기본값 67L 유지 · F11QR 공용 와이어 계약 F11QR_FUEL_TANK_L 70L 유지 (닷 P1 하위호환)', () => {
+  // 앱 레이어(설정·UI·주유 잔량 제안)는 실측 만충 67L 유지
   assert.equal(VEHICLE_DEFAULTS.tankCapacityL, 67);
-  assert.equal(F11QR_FUEL_TANK_L, 67);
+  // F11QR v1/v2 공용 계약(F11QR_V1.md / V2.md)의 QR 복원 파생 fuel_pct 는 공칭 70L 기준 — 하위호환 원복
+  assert.equal(F11QR_FUEL_TANK_L, 70);
   const hint = findLatestTripFuelHint([
     { tx_id: 'q1', source: 'nbt_most2_trip', scanned_at: '2026-12-27 19:07', fuel_l: 33.5 }
   ], [], undefined);
