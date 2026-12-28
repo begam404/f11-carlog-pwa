@@ -363,7 +363,10 @@ test('C5. dpf_valid 0/1 · has_batt_cnt 0/1 · cold_start · dpf_regen_interrupt
   assert.equal(roundtrip(nullAsh).trip.memo, 'trip 1km 1m, samples 3, ash -g, since -/-km');
 });
 
+// 공용 F11QR v1/v2 와이어 계약(F11QR_V1.md / V2.md): 복원 파생 fuel_pct = clamp((fuel_l / 70) * 100, 0, 100) 소수 1자리 (공칭 70L).
+// 앱 레이어 탱크 기본값(VEHICLE_DEFAULTS.tankCapacityL = 67, 실측 만충 기준)과는 분리되어 있다 — QR 계약은 70L 유지 (v22 검수 P1 원복).
 test('C6. fuel_pct = clamp((fuel_l / 70) * 100, 0, 100) 소수 1자리 복원', () => {
+  assert.equal(q.F11QR_FUEL_TANK_L, 70);
   const cases = [
     [42.5, 60.7],
     [41.2, 58.9],

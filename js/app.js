@@ -26,7 +26,11 @@ import {
   exportToCsv,
   generateUuid,
   isActiveRecord,
-  toNumberOrNull
+  toNumberOrNull,
+  computeRecordPage,
+  RECORD_PAGE_STEP,
+  sortCyclesWithSnoozeLast,
+  buildNotableLogItems
 } from './calc.js';
 import {
   renderFuelEconomyChart,
@@ -35,12 +39,16 @@ import {
 } from './charts.js';
 import {
   computeMonthlySpend,
-  computeCostPerKm,
   computeUpcomingBudget,
   renderReportHeadHtml,
   renderMonthlySpendChart,
   renderPerKmHtml,
-  renderForecastHtml
+  renderForecastHtml,
+  computeRangeReport,
+  resolvePresetRange,
+  renderRangeReportHtml,
+  renderScheduledSplitHtml,
+  RANGE_PRESETS
 } from './reports.js';
 import { buildSeedData } from './seed.js';
 import {
@@ -64,7 +72,7 @@ import { QrTripCollector, createQrScanner, decodeQrFromImageFile, formatVideoDia
 
 const $ = (id) => document.getElementById(id);
 /** 화면에 표시하는 앱 버전 (sw.js CACHE_NAME·index.html ?v= 와 같이 올린다) */
-const APP_VERSION = 'v21';
+const APP_VERSION = 'v22';
 
 const state = {
   settings: {
@@ -90,6 +98,8 @@ const state = {
   fuelPriceMode: 'unitPrice', // Tab 1 주유 그래프: 'unitPrice'(원/L, 기본) | 'amount'(원)
   selectedCategory: '전체',
   searchQuery: '',
+  recordVisibleCount: RECORD_PAGE_STEP, // v22: 전체 기록 페이지네이션 — 기본 15건, 더 보기마다 +15건
+  reportYear: new Date().getFullYear(),  // v22: 1탭 유지비 리포트 연 단위 보기 — 기본 올해
   pendingCount: 0,
   syncStatus: 'demo', // demo | online | pending | syncing | error
   syncError: '',
@@ -650,6 +660,9 @@ function openTollModal_(filter = 'all') {
   renderTollModalRows_();
 }
 
+/* v22: 유지비 리포트 상세 모달 상태 (시작일~종료일 · 빠른 프리셋) */
+let reportDetailState = { start: '', end: '', preset: 'thisYear' };
+
 function renderTabFuel() {
   const fm = state.fuelMetrics;
   const sp = state.spendSummary;
@@ -709,11 +722,17 @@ function renderTabFuel() {
   $('categoryChips').querySelectorAll('.chip').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.selectedCategory = btn.dataset.cat;
+      state.recordVisibleCount = RECORD_PAGE_STEP; // v22: 필터가 바뀌면 15건부터 다시
       renderTabFuel();
     });
   });
 
-  // Record list
+  renderRecordList_();
+}
+
+/* v22: 전체 기록 목록 — 필터(카테고리·검색) 적용 후 최근순, 기본 15건 + '더 보기 (+N건)' 15건씩 추가 */
+function renderRecordList_() {
+  const fm = state.fuelMetrics;
   const q = state.searchQuery.trim().toLowerCase();
   const active = state.records
     .filter(isActiveRecord)
@@ -731,7 +750,8 @@ function renderTabFuel() {
     return;
   }
 
-  $('recordList').innerHTML = active.map((r) => {
+  const page = computeRecordPage(active, state.recordVisibleCount, RECORD_PAGE_STEP);
+  const rowsHtml = page.shown.map((r) => {
     const fp = fm.byId[r.id || r.tx_id];
     const badges = [`<span class="badge blue">${esc(r.category)}</span>`];
     if (r.part_code) badges.push(`<span class="badge violet">${esc(r.part_code)}</span>`);
@@ -769,30 +789,131 @@ function renderTabFuel() {
     `;
   }).join('');
 
+  const moreHtml = page.hasMore ? `
+    <button type="button" class="log-toggle record-more-btn" id="recordListMore" aria-label="기록 더 보기, 다음 ${page.nextCount}건">
+      <span>더 보기 (+${page.nextCount}건)</span>
+      <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+    </button>
+    <div class="record-more-count num" id="recordListMoreCount">${page.visible} / ${page.total}건 표시</div>` : '';
+
+  $('recordList').innerHTML = rowsHtml + moreHtml;
+
   $('recordList').querySelectorAll('.record-item').forEach((el) => {
     el.addEventListener('click', () => {
       const rec = state.records.find((r) => r.id === el.dataset.recId);
       if (rec) openRecordModal(rec);
     });
   });
+  const moreBtn = $('recordListMore');
+  if (moreBtn) {
+    moreBtn.addEventListener('click', () => {
+      state.recordVisibleCount = page.nextVisible; // +15건 (마지막이면 남은 만큼)
+      renderRecordList_();
+    });
+  }
 }
 
-/* v18: 유지비 리포트 카드 — 월별 추이 · km당 비용 · 향후 6개월 예상 */
+/* v18: 유지비 리포트 카드 → v22: 연 단위 보기(연도 이전/다음) + 전체 보기(구간 상세 모달) */
+function reportYearBounds_() {
+  const curYear = new Date().getFullYear();
+  const years = (state.records || [])
+    .filter(isActiveRecord)
+    .map((r) => Number(String(r.date || '').slice(0, 4)))
+    .filter((y) => Number.isFinite(y) && y >= 1990 && y <= curYear);
+  const minYear = years.length ? Math.min(...years) : curYear;
+  return { minYear, maxYear: curYear };
+}
+
 function renderSpendReport_() {
   if (!$('reportCard')) return;
-  const monthly = computeMonthlySpend(state.records, 12);
-  const costPerKm = computeCostPerKm(state.records, 12);
+  const bounds = reportYearBounds_();
+  const year = Math.min(bounds.maxYear, Math.max(bounds.minYear, Number(state.reportYear) || bounds.maxYear));
+  state.reportYear = year;
+  const monthly = computeMonthlySpend(state.records, 12, new Date(year, 11, 15, 12, 0, 0));
+  const range = computeRangeReport(state.records, `${year}-01-01`, `${year}-12-31`);
+  const costPerKm = {
+    spanKm: range.spanKm,
+    totalPerKm: range.totalPerKm,
+    fuelPerKm: range.fuelPerKm,
+    maintPerKm: range.maintPerKm
+  };
   const budget = computeUpcomingBudget(state.cycleStatuses, state.records);
 
+  const label = $('reportYearLabel');
+  if (label) label.textContent = `${year}년`;
+  const prev = $('reportYearPrev');
+  if (prev) prev.disabled = year <= bounds.minYear;
+  const next = $('reportYearNext');
+  if (next) next.disabled = year >= bounds.maxYear;
+
   const head = $('reportHead');
-  if (head) head.innerHTML = renderReportHeadHtml(monthly);
-  renderMonthlySpendChart($('monthlySpendChart'), monthly);
+  if (head) head.innerHTML = renderReportHeadHtml(monthly, { kicker: `${year}년 유지비` }) + renderScheduledSplitHtml(range, { id: 'reportHeadScheduledSplit' });
+  renderMonthlySpendChart($('monthlySpendChart'), monthly, {
+    ariaLabel: `${year}년 월별 유지비 막대 그래프`,
+    emptyText: `${year}년 지출 기록이 없습니다.`
+  });
   const perKm = $('reportPerKm');
   if (perKm) perKm.innerHTML = renderPerKmHtml(costPerKm);
   const forecast = $('reportForecast');
   if (forecast) forecast.innerHTML = renderForecastHtml(budget);
-  const sub = $('reportPeriodSub');
-  if (sub) sub.textContent = monthly.annualTotal > 0 ? `${monthly.activeMonths}개월 지출` : '최근 12개월';
+}
+
+/* v22: 유지비 리포트 상세 모달 — 시작일~종료일 날짜 선택 + 빠른 프리셋(올해·작년·최근 3개월·전체) */
+function reportDetailShellHtml_(st) {
+  return `
+    <div class="range-presets" role="group" aria-label="빠른 구간 선택">
+      ${RANGE_PRESETS.map((p) => `<button type="button" class="chip${st.preset === p.key ? ' active' : ''}" data-range-preset="${esc(p.key)}">${esc(p.label)}</button>`).join('')}
+    </div>
+    <div class="range-date-row">
+      <label class="field range-field"><span>시작일</span><input type="date" id="reportFrom" value="${esc(st.start)}" aria-label="시작일"></label>
+      <span class="range-date-sep" aria-hidden="true">~</span>
+      <label class="field range-field"><span>종료일</span><input type="date" id="reportTo" value="${esc(st.end)}" aria-label="종료일"></label>
+    </div>
+    <div id="reportRangeBody"></div>
+  `;
+}
+
+function renderReportDetailBody_() {
+  const body = $('reportRangeBody');
+  if (!body) return;
+  const rep = computeRangeReport(state.records, reportDetailState.start, reportDetailState.end, todayLocalStr());
+  body.innerHTML = renderRangeReportHtml(rep);
+}
+
+function openReportDetailModal_() {
+  const cur = new Date().getFullYear();
+  const y = Number(state.reportYear) || cur;
+  const preset = y === cur ? 'thisYear' : (y === cur - 1 ? 'lastYear' : '');
+  reportDetailState = { start: `${y}-01-01`, end: `${y}-12-31`, preset };
+  openModal('유지비 리포트 상세', reportDetailShellHtml_(reportDetailState));
+  const body = $('modalBody');
+  body.querySelectorAll('[data-range-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const r = resolvePresetRange(btn.dataset.rangePreset, state.records, todayLocalStr());
+      reportDetailState = { start: r.start, end: r.end, preset: btn.dataset.rangePreset };
+      $('reportFrom').value = r.start;
+      $('reportTo').value = r.end;
+      body.querySelectorAll('[data-range-preset]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderReportDetailBody_();
+    });
+  });
+  // 시작일을 종료일보다 뒤로 바꾸면 종료일을 시작일에 맞추고, 종료일을 시작일보다 앞으로 바꾸면
+  // 시작일을 종료일에 맞춘다(다른 날짜를 사용자가 입력한 값을 덮어쓰지 않고 한쪽만 당김).
+  const onDateChange = (which) => {
+    let s = $('reportFrom').value || reportDetailState.start;
+    let e = $('reportTo').value || reportDetailState.end;
+    if (s > e) {
+      if (which === 'from') { e = s; $('reportTo').value = e; } else { s = e; $('reportFrom').value = s; }
+    }
+    reportDetailState.start = s;
+    reportDetailState.end = e;
+    reportDetailState.preset = '';
+    body.querySelectorAll('[data-range-preset]').forEach((b) => b.classList.remove('active'));
+    renderReportDetailBody_();
+  };
+  $('reportFrom').addEventListener('change', () => onDateChange('from'));
+  $('reportTo').addEventListener('change', () => onDateChange('to'));
+  renderReportDetailBody_();
 }
 
 function isCriticalCycle(item) {
@@ -1055,46 +1176,58 @@ function scanFlags_(scan) {
   return flags;
 }
 
+/* v22: 눈에 띄는 로그 각 항목 → 탭/Enter 로 해당 OBD 스캔 스냅샷 상세 모달(기존 OBD 상세 모달 재사용)을 연다.
+   미완료 리콜 항목은 리콜 수정(상세) 모달로 연결. 우측 '>' 꺾쇠 포함. */
+const NOTABLE_LOG_LIMIT = 5;
+
 function renderNotableLogs() {
-  const items = [];
-  for (const s of state.obdScans || []) {
-    const flags = scanFlags_(s);
-    if (!flags.length) continue;
-    const top = flags.find((f) => f.level === 'danger') || flags[0];
-    items.push({
-      ts: scanStamp_(s),
-      level: top.level,
-      title: flags.map((f) => f.text).join(' · '),
-      label: top.level === 'danger' ? '주의' : '확인',
-      meta: `OBD 스캔 · ${formatScanStamp_(s)}${s.odometer_km ? ` · ${formatNumber(s.odometer_km)} km` : ''}`
-    });
-  }
-  for (const rc of state.recalls || []) {
-    if (rc.status === '완료' || rc.status === '해당없음') continue;
-    items.push({
-      ts: `${rc.issued_date || '9999-12-31'}T00:00`,
-      level: 'warn',
-      title: `미완료 리콜 · ${rc.title}`,
-      label: '리콜',
-      meta: [rc.recall_id, rc.status, rc.campaign_no && rc.campaign_no !== '미입력' ? rc.campaign_no : ''].filter(Boolean).join(' · ')
-    });
-  }
-  items.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
-  const shown = items.slice(0, 5);
-  $('notableCount').textContent = shown.length ? `${shown.length}건` : '';
-  if (!shown.length) {
+  const items = buildNotableLogItems(state.obdScans, state.recalls, {
+    flags: scanFlags_,
+    limit: NOTABLE_LOG_LIMIT
+  });
+  $('notableCount').textContent = items.length ? `${items.length}건` : '';
+  if (!items.length) {
     $('notableLogs').innerHTML = `<div class="calm-note">${ICON_CHECK}<span>이상 징후 없음</span></div>`;
     return;
   }
-  $('notableLogs').innerHTML = shown.map((it) => `
-    <div class="record-item notable-item ${it.level}">
+  $('notableLogs').innerHTML = items.map((it) => {
+    const isObd = it.kind === 'obd';
+    const attrs = isObd
+      ? `data-notable-obd="${it.scanIndex}" data-scan-id="${esc(it.scanId)}"`
+      : `data-notable-recall="${esc(it.recallId)}"`;
+    const aria = isObd
+      ? `${it.title} OBD 스캔 상세 보기`
+      : `${it.title} 리콜 상세 보기`;
+    return `
+    <div class="record-item notable-item tappable ${it.level}" role="button" tabindex="0" ${attrs} aria-label="${esc(aria)}">
       <div class="record-top">
         <div class="record-title wrap">${esc(it.title)}</div>
-        <span class="badge ${it.level === 'danger' ? 'rose' : 'amber'}'>${esc(it.label)}</span>
+        <div class="record-side">
+          <span class="badge ${it.level === 'danger' ? 'rose' : 'amber'}">${esc(it.label)}</span>
+          ${ICON_CHEVRON}
+        </div>
       </div>
       <div class="record-meta">${esc(it.meta)}</div>
     </div>
-  `).join('');
+  `;
+  }).join('');
+  const root = $('notableLogs');
+  const bindOpen = (el, open) => {
+    el.addEventListener('click', open);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+    });
+  };
+  root.querySelectorAll('[data-notable-obd]').forEach((el) => {
+    const scan = (state.obdScans || [])[Number(el.dataset.notableObd)];
+    if (!scan) return;
+    bindOpen(el, () => openObdScanDetailModal_(scan));
+  });
+  root.querySelectorAll('[data-notable-recall]').forEach((el) => {
+    const rc = (state.recalls || []).find((r) => String(r.recall_id) === el.dataset.notableRecall);
+    if (!rc) return;
+    bindOpen(el, () => openRecallModal(rc));
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1491,7 +1624,8 @@ function renderTabCycles() {
   $('subtab-none').classList.toggle('hidden', state.activeSubTab !== 'none');
   $('subtab-recalls').classList.toggle('hidden', state.activeSubTab !== 'recalls');
 
-  const periodic = [...cs.urgent, ...cs.upcoming, ...cs.ok];
+  // v22: 미루기 처리된 항목은 정렬 시 목록 맨 아래로 (임박/교체필요 → 정상 → 미루기)
+  const periodic = sortCyclesWithSnoozeLast([...cs.urgent, ...cs.upcoming, ...cs.ok]);
   $('cyclePeriodicList').innerHTML = periodic.length
     ? periodic.map((i) => buildCycleCardHtml(i)).join('')
     : '<div class="empty-state">등록된 교환주기가 없습니다.</div>';
@@ -3918,7 +4052,7 @@ function openSettingsModal() {
         <div class="field">
           <label>연료탱크 용량 (L)</label>
           <input type="number" id="sTank" min="30" max="120" step="1" value="${esc(state.settings.tankCapacityL)}">
-          <div class="field-hint">F11 525d 표준: 70L</div>
+          <div class="field-hint">F11 525d 실측 만충 기준: 67L (공칭 70L)</div>
         </div>
         <div class="field">
           <label>현재 주행거리 (km)</label>
@@ -3957,7 +4091,7 @@ function openSettingsModal() {
     state.settings.apiToken = $('sApiToken').value.trim();
     state.settings.plate = $('sPlate').value.trim() || VEHICLE_DEFAULTS.plate;
     state.settings.vin = $('sVin').value.trim().toUpperCase();
-    state.settings.tankCapacityL = toNumberOrNull($('sTank').value) || 70;
+    state.settings.tankCapacityL = toNumberOrNull($('sTank').value) || VEHICLE_DEFAULTS.tankCapacityL;
     const prevOdo = state.settings.currentOdometerKm;
     state.settings.currentOdometerKm = toNumberOrNull($('sOdo').value) || state.settings.currentOdometerKm;
     if (state.settings.currentOdometerKm !== prevOdo) state.settings.odoUpdatedAt = todayLocalStr();
@@ -4357,8 +4491,30 @@ async function boot() {
   $('btnAddRecall').addEventListener('click', () => openRecallModal());
   $('recordSearch').addEventListener('input', (e) => {
     state.searchQuery = e.target.value;
+    state.recordVisibleCount = RECORD_PAGE_STEP; // v22: 검색어가 바뀌면 15건부터 다시
     renderTabFuel();
   });
+
+  // v22: 1탭 유지비 리포트 연도 이전/다음 · 전체 보기(구간 상세 모달)
+  if ($('reportYearPrev')) {
+    $('reportYearPrev').addEventListener('click', () => {
+      state.reportYear = (Number(state.reportYear) || new Date().getFullYear()) - 1;
+      renderSpendReport_();
+    });
+  }
+  if ($('reportYearNext')) {
+    $('reportYearNext').addEventListener('click', () => {
+      state.reportYear = (Number(state.reportYear) || new Date().getFullYear()) + 1;
+      renderSpendReport_();
+    });
+  }
+  if ($('btnReportDetail')) $('btnReportDetail').addEventListener('click', openReportDetailModal_);
+  if ($('reportHead')) {
+    $('reportHead').addEventListener('click', openReportDetailModal_);
+    $('reportHead').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openReportDetailModal_(); }
+    });
+  }
 
   $('modalClose').addEventListener('click', () => closeModal());
   $('modalBackdrop').addEventListener('click', (e) => {
@@ -4578,7 +4734,7 @@ async function boot() {
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=21').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=22').catch(() => {});
   }
 
   await applyLatestObdOdometer_();

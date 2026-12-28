@@ -8,15 +8,15 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>차계부</title>
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=21">
-  <link rel="icon" type="image/png" sizes="512x512" href="./icons/icon-512.png?v=21">
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=21">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=22">
+  <link rel="icon" type="image/png" sizes="512x512" href="./icons/icon-512.png?v=22">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=22">
   <link rel="stylesheet" href="./css/app.css">
 </head>
 <body>
   <!-- v16 시작 화면: 화이트 스튜디오 F11 전체 화면 (아이콘·문구 없음). 앱 셸 준비 후 app.js 가 페이드아웃 -->
   <div id="appSplash" class="app-splash" aria-hidden="true">
-    <img class="app-splash-car" src="./icons/splash-f11.jpg?v=21" alt="" decoding="async" fetchpriority="high">
+    <img class="app-splash-car" src="./icons/splash-f11.jpg?v=22" alt="" decoding="async" fetchpriority="high">
   </div>
   <header class="app-header">
     <div class="header-row">
@@ -46,28 +46,28 @@
   <main class="app-main">
     <div id="globalBanner" class="banner warn hidden"></div>
 
-    <!-- TAB 1: 주유·연비·유가 -->
+    <!-- TAB 1: 홈 (v22: 주유·연비·유가 / 상단 KPI 2x2 — 좌상단 총 주행거리 · 우상단 최근 주유 단가 · 좌하단 평균 연비 · 우하단 최근 연비) -->
     <section id="tab-fuel" class="tab-panel active">
-      <div class="kpi-grid">
-        <div class="kpi-box">
-          <div class="kpi-label">평균 연비</div>
-          <div class="kpi-value emerald num" id="kpiConfirmedEff">-</div>
-          <div class="kpi-meta" id="kpiConfirmedMeta">-</div>
+      <div class="kpi-grid" id="homeKpiGrid">
+        <div class="kpi-box" data-kpi="totalOdo">
+          <div class="kpi-label">총 주행거리</div>
+          <div class="kpi-value num" id="kpiTotalOdo">0 km</div>
+          <div class="kpi-meta" id="kpiTotalOdoMeta">-</div>
         </div>
-        <div class="kpi-box">
-          <div class="kpi-label">최근 연비</div>
-          <div class="kpi-value info num" id="kpiLatestEff">-</div>
-          <div class="kpi-meta" id="kpiLatestEffMeta">-</div>
-        </div>
-        <div class="kpi-box">
+        <div class="kpi-box" data-kpi="latestPrice">
           <div class="kpi-label">최근 주유 단가</div>
           <div class="kpi-value amber num" id="kpiLatestPrice">-</div>
           <div class="kpi-meta" id="kpiAvgPriceMeta">평균 -</div>
         </div>
-        <div class="kpi-box">
-          <div class="kpi-label">총 주행거리</div>
-          <div class="kpi-value num" id="kpiTotalOdo">0 km</div>
-          <div class="kpi-meta" id="kpiTotalOdoMeta">-</div>
+        <div class="kpi-box" data-kpi="avgEff">
+          <div class="kpi-label">평균 연비</div>
+          <div class="kpi-value emerald num" id="kpiConfirmedEff">-</div>
+          <div class="kpi-meta" id="kpiConfirmedMeta">-</div>
+        </div>
+        <div class="kpi-box" data-kpi="latestEff">
+          <div class="kpi-label">최근 연비</div>
+          <div class="kpi-value info num" id="kpiLatestEff">-</div>
+          <div class="kpi-meta" id="kpiLatestEffMeta">-</div>
         </div>
       </div>
 
@@ -102,13 +102,24 @@
         <div class="field-hint" id="zeroCostNote" style="margin-top:8px"></div>
       </div>
 
-      <!-- v18: 유지비 리포트 (월별 추이 · km당 비용 · 향후 6개월 예상) -->
+      <!-- v18: 유지비 리포트 → v22: 연 단위 보기(연도 이전/다음) + 전체 보기(시작일~종료일 구간 상세 모달) -->
       <div class="card" id="reportCard">
-        <div class="card-header">
+        <div class="card-header has-action">
           <h2 class="card-title">유지비 리포트</h2>
-          <span class="card-sub num" id="reportPeriodSub">최근 12개월</span>
+          <div class="card-head-side">
+            <div class="year-nav" role="group" aria-label="리포트 연도 선택">
+              <button type="button" class="year-nav-btn" id="reportYearPrev" aria-label="이전 해">
+                <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+              </button>
+              <span class="year-nav-label num" id="reportYearLabel">2026년</span>
+              <button type="button" class="year-nav-btn" id="reportYearNext" aria-label="다음 해">
+                <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+              </button>
+            </div>
+            <button type="button" class="pill-btn" id="btnReportDetail" aria-haspopup="dialog">전체 보기</button>
+          </div>
         </div>
-        <div id="reportHead"></div>
+        <div id="reportHead" role="button" tabindex="0" aria-label="유지비 리포트 구간 상세 보기"></div>
         <div id="monthlySpendChart" class="chart-wrap"></div>
         <div class="report-section-title">km당 비용</div>
         <div id="reportPerKm"></div>
@@ -367,9 +378,11 @@
   <nav class="bottom-nav" role="tablist">
     <button class="nav-btn active" data-tab="fuel">
       <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true">
-        <path d="M4 20V4h9v16M4 11h9M2 20h13M13 8h3l2 3v5a2 2 0 0 1-4 0v-4"/>
+        <path d="M12 3l9 8"/>
+        <path d="M5 10v11h14V10"/>
+        <path d="M10 21v-6h4v6"/>
       </svg>
-      <span>주유·연비</span>
+      <span>홈</span>
     </button>
     <button class="nav-btn" data-tab="home">
       <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true">
