@@ -1724,6 +1724,34 @@ function fmtTripMpg_(v) {
   return Number.isFinite(n) ? n.toFixed(1) : '-';
 }
 
+/* v21: 최신 스캔 이력 행(tx_id = 계산 row key)별 구간거리·구간연비 힌트 맵. */
+function buildTripSegHintMap_(res) {
+  const map = new Map();
+  const put = (key, hint) => {
+    if (!key || map.has(key)) return;
+    map.set(key, hint);
+  };
+  for (const seg of (res && res.segments) || []) {
+    put(seg.toKey, { kind: 'segment', distanceKm: seg.distanceKm, kmPerL: seg.kmPerL });
+  }
+  const sk = (res && res.skipped) || {};
+  for (const s of sk.short || []) {
+    if (Number(s.dKm) > 0) put(s.key, { kind: 'short', dKm: s.dKm });
+  }
+  for (const s of sk.refuel || []) put(s.key, { kind: 'refuel' });
+  for (const s of sk.reset || []) put(s.key, { kind: 'reset' });
+  return map;
+}
+
+function tripSegHintText_(hint) {
+  if (!hint) return '';
+  if (hint.kind === 'segment') return `+${fmtTripQty_(hint.distanceKm)} km · ${fmtTripMpg_(hint.kmPerL)} km/L`;
+  if (hint.kind === 'short') return `+${fmtTripQty_(hint.dKm)} km · 누적 중`;
+  if (hint.kind === 'refuel') return '주유리셋';
+  if (hint.kind === 'reset') return '기준 리셋';
+  return '';
+}
+
 function renderTripMpgCard_() {
   const body = $('tripMpgBody');
   const meta = $('tripMpgMeta');
@@ -1778,7 +1806,9 @@ function renderTabObd() {
   renderR4SnapshotCard_();
   renderTripMpgCard_();
   $('obdHistoryCount').textContent = `${state.obdScans.length}건`;
-  const list = [...state.obdScans].sort((a, b) => scanStamp_(b).localeCompare(scanStamp_(a)));
+  const scanList = state.obdScans || [];
+  const tripSegHints = buildTripSegHintMap_(computeTripFuelEfficiency(scanList));
+  const list = [...scanList].sort((a, b) => scanStamp_(b).localeCompare(scanStamp_(a)));
   const shown = list.slice(0, 20);
   $('obdHistoryList').innerHTML = shown.length
     ? shown.map((s, idx) => {
@@ -1790,6 +1820,12 @@ function renderTabObd() {
       if (s.battery_v !== '' && s.battery_v !== null && s.battery_v !== undefined) meta.push(`${s.battery_v} V`);
       if (s.coolant_c !== '' && s.coolant_c !== null && s.coolant_c !== undefined) meta.push(`냉각 ${s.coolant_c}°C`);
       else if (s.max_clt_c !== '' && s.max_clt_c !== null && s.max_clt_c !== undefined) meta.push(`최고 ${s.max_clt_c}°C`);
+      // v21: 행 보조 줄에 구간거리 · 구간연비를 수온 · 전압과 함께 인라인으로 (0 이모지)
+      const rowKey = String(s.tx_id || s.scan_id || '').trim() || `__anon_${scanList.indexOf(s)}`;
+      const segHint = tripSegHintText_(tripSegHints.get(rowKey));
+      const metaHtml = meta.length || segHint
+        ? esc(meta.join(' · ')) + (segHint ? `${meta.length ? ' · ' : ''}<span class="obd-seg-hint num">${esc(segHint)}</span>` : '')
+        : esc(s.adapter || '-');
       return `
         <div class="record-item tappable" role="button" tabindex="0" data-obd-row="${idx}" aria-label="${esc(timeTxt)} 데이터 요약 보기">
           <div class="record-top">
@@ -1800,7 +1836,7 @@ function renderTabObd() {
               ${ICON_CHEVRON}
             </div>
           </div>
-          <div class="record-meta">${esc(meta.join(' · ') || s.adapter || '-')}</div>
+          <div class="record-meta">${metaHtml}</div>
         </div>
       `;
     }).join('')

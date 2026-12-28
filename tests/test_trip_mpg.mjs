@@ -359,3 +359,28 @@ test('T15. 옵션으로 임계값 변경 가능 (minDistanceKm 50 → 30km 구�
   assert.equal(dflt.segments[1].distanceKm, 60);
   approx(dflt.segments[1].kmPerL, 20);
 });
+
+test('T16. 행 매핑 키 — segments.toKey / skipped.key 가 입력 행 tx_id 와 일치 (스캔 이력 인라인 표시용)', () => {
+  const rows = [
+    tripScan('2026-12-27 10:20', 774, 46, { tx_id: 'k1' }),
+    tripScan('2026-12-27 11:24', 775, 46, { tx_id: 'k2' }),
+    tripScan('2026-12-27 15:14', 824, 42, { tx_id: 'k3' }),
+    tripScan('2026-12-27 19:07', 958, 33, { tx_id: 'k4' })
+  ];
+  const res = computeTripFuelEfficiency(rows);
+  assert.equal(res.segments[0].fromKey, 'k1');
+  assert.equal(res.segments[0].toKey, 'k3');
+  assert.equal(res.segments[1].fromKey, 'k3');
+  assert.equal(res.segments[1].toKey, 'k4');
+  assert.equal(res.skipped.short[0].key, 'k2');
+
+  // 주유 감지 · 소스 불일치 리셋 행에도 key 가 붙는다
+  const r2 = computeTripFuelEfficiency([
+    tripScan('2026-12-25 10:23', 554, 9, { tx_id: 'r1' }),
+    tripScan('2026-12-25 18:14', 555, 67, { tx_id: 'r2' }),
+    { tx_id: 'r3', scanned_at: '2026-12-25 19:14', odometer_km: 179500, fuel_l: 65 }
+  ]);
+  assert.equal(r2.skipped.refuel[0].key, 'r2');
+  assert.equal(r2.skipped.reset[0].reason, 'source');
+  assert.equal(r2.skipped.reset[0].key, 'r3');
+});

@@ -559,14 +559,14 @@ export function computeTripFuelEfficiency(obdScans, options = {}) {
 
     // 1) 주유 발생: 직전 행보다 잔량이 늘었으면 구간을 끊고 새 기준점으로
     if (row.fuelL > prev.fuelL) {
-      skipped.refuel.push({ ts: row.ts, fromTs: prev.ts, fuelL: row.fuelL, prevFuelL: prev.fuelL });
+      skipped.refuel.push({ key: row.key, fromKey: prev.key, ts: row.ts, fromTs: prev.ts, fuelL: row.fuelL, prevFuelL: prev.fuelL });
       anchor = row;
       prev = row;
       continue;
     }
     // 2) 거리 소스 불일치 → 기준점만 갱신
     if (row.source !== anchor.source) {
-      skipped.reset.push({ ts: row.ts, fromTs: anchor.ts, reason: 'source', fromSource: anchor.source, toSource: row.source });
+      skipped.reset.push({ key: row.key, fromKey: anchor.key, ts: row.ts, fromTs: anchor.ts, reason: 'source', fromSource: anchor.source, toSource: row.source });
       anchor = row;
       prev = row;
       continue;
@@ -575,26 +575,28 @@ export function computeTripFuelEfficiency(obdScans, options = {}) {
     const dFuel = anchor.fuelL - row.fuelL;
     // 3) Δ거리 <= 0 (트립 리셋·주행거리 역전) → 기준점만 갱신
     if (dKm <= 0) {
-      skipped.reset.push({ ts: row.ts, fromTs: anchor.ts, reason: 'distance', dKm });
+      skipped.reset.push({ key: row.key, fromKey: anchor.key, ts: row.ts, fromTs: anchor.ts, reason: 'distance', dKm });
       anchor = row;
       prev = row;
       continue;
     }
     // 4) 짧은 구간 → '누적 중' (기준점 유지, 다음 유효 행까지 합산)
     if (dKm < minDistanceKm || dFuel < minFuelL) {
-      skipped.short.push({ ts: row.ts, fromTs: anchor.ts, dKm, dFuel });
+      skipped.short.push({ key: row.key, fromKey: anchor.key, ts: row.ts, fromTs: anchor.ts, dKm, dFuel });
       prev = row;
       continue;
     }
     const kmPerL = dKm / dFuel;
     // 5) 비정상 극단치 → '이상치' 제외, 새 기준점
     if (kmPerL < minKmPerL || kmPerL > maxKmPerL) {
-      skipped.anomaly.push({ ts: row.ts, fromTs: anchor.ts, dKm, dFuel, kmPerL });
+      skipped.anomaly.push({ key: row.key, fromKey: anchor.key, ts: row.ts, fromTs: anchor.ts, dKm, dFuel, kmPerL });
       anchor = row;
       prev = row;
       continue;
     }
     segments.push({
+      fromKey: anchor.key,
+      toKey: row.key,
       fromTs: anchor.ts,
       toTs: row.ts,
       ts: row.ts,
