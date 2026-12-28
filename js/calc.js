@@ -1072,3 +1072,110 @@ export function generateUuid() {
     return v.toString(16);
   });
 }
+
+/* -------------------------------------------------------------------------- */
+/* v22 순수 헬퍼 — 전체 기록 페이지네이션 · 교환주기 미루기 최하단 · 눈에 띄는 로그     */
+/* -------------------------------------------------------------------------- */
+
+/** v22: 전체 기록 기본 표시 건수 (더 보기 1회 추가 건수와 같음) */
+export const RECORD_PAGE_STEP = 15;
+
+/**
+ * v22: 전체 기록 페이지네이션 — 앞에서 visibleCount 건만 shown 으로 자르고 남은 건수를 돌려준다.
+ * visibleCount 는 최소 step(기본 15)으로 본다.
+ * @returns {{shown: Array, total: number, visible: number, remaining: number, nextCount: number, hasMore: boolean, nextVisible: number}}
+ */
+export function computeRecordPage(items, visibleCount = RECORD_PAGE_STEP, step = RECORD_PAGE_STEP) {
+  const list = Array.isArray(items) ? items : [];
+  const stepN = Math.max(1, Math.round(toNumberOrNull(step) || RECORD_PAGE_STEP));
+  const total = list.length;
+  const raw = Math.round(toNumberOrNull(visibleCount) || 0);
+  const want = Math.max(stepN, raw);
+  const shown = list.slice(0, Math.min(total, want));
+  const remaining = Math.max(0, total - shown.length);
+  const nextCount = Math.min(stepN, remaining);
+  return {
+    shown,
+    total,
+    visible: shown.length,
+    remaining,
+    nextCount,
+    hasMore: remaining > 0,
+    nextVisible: shown.length + nextCount
+  };
+}
+
+/** v22: 미루기(개월/거리)가 하나라도 적용된 교환주기 항목인지 */
+export function isSnoozedCycle(item) {
+  if (!item) return false;
+  return (toNumberOrNull(item.snooze_days) || 0) > 0 || (toNumberOrNull(item.snooze_km) || 0) > 0;
+}
+
+/**
+ * v22: 교환주기 목록 정렬 — 미루기 항목을 맨 아래로 내린다.
+ * 입력 순서(임박/교체필요 → 여유 → 정상, 각 버킷은 기존 긴급도 정렬 유지)를 stable 하게 보존하고
+ * 미루기 항목 안에서도 같은 순서를 유지한다.
+ */
+export function sortCyclesWithSnoozeLast(items) {
+  const list = (Array.isArray(items) ? items : []).map((item, idx) => ({ item, idx }));
+  list.sort((a, b) => {
+    const sa = isSnoozedCycle(a.item) ? 1 : 0;
+    const sb = isSnoozedCycle(b.item) ? 1 : 0;
+    return (sa - sb) || (a.idx - b.idx);
+  });
+  return list.map((x) => x.item);
+}
+
+/**
+ * v22: 눈에 띄는 로그 항목 생성 — OBD 이상 징후 스캔(flags) + 미완료 리콜.
+ * 각 항목은 원본 대상(obd = state.obdScans 의 인덱스 scanIndex·scanId, recall = recallId)을 들고 있어
+ * 탭하면 해당 OBD 스캔 상세(스냅샷) 모달로 바로 연결된다.
+ * @param {Array} obdScans
+ * @param {Array} recalls
+ * @param {{flags?: (scan: object) => Array, limit?: number}} options
+ */
+export function buildNotableLogItems(obdScans, recalls, options = {}) {
+  const opts = (options && typeof options === 'object') ? options : {};
+  const flagsFn = typeof opts.flags === 'function' ? opts.flags : () => [];
+  const rawLimit = Math.round(toNumberOrNull(opts.limit) || 0);
+  const limit = rawLimit > 0 ? rawLimit : 5;
+  const items = [];
+  const scans = Array.isArray(obdScans) ? obdScans : [];
+  for (let i = 0; i < scans.length; i++) {
+    const s = scans[i];
+    if (!s) continue;
+    const flags = flagsFn(s) || [];
+    if (!flags.length) continue;
+    const top = flags.find((f) => f.level === 'danger') || flags[0];
+    const rawStamp = String((s.scanned_at !== undefined && s.scanned_at !== null && s.scanned_at !== '')
+      ? s.scanned_at
+      : (s.timestamp !== undefined && s.timestamp !== null ? s.timestamp : '')).trim();
+    const odo = toNumberOrNull(s.odometer_km);
+    items.push({
+      kind: 'obd',
+      ts: rawStamp,
+      level: top.level,
+      title: flags.map((f) => f.text).join(' · '),
+      label: top.level === 'danger' ? '주의' : '확인',
+      meta: `OBD 스캔 · ${formatKstTimestamp_(rawStamp)}${odo !== null && odo > 0 ? ` · ${formatNumber(odo)} km` : ''}`,
+      scanIndex: i,
+      scanId: String(s.tx_id || s.scan_id || '')
+    });
+  }
+  for (const rc of (Array.isArray(recalls) ? recalls : [])) {
+    if (!rc) continue;
+    if (rc.status === '완료' || rc.status === '해당없음') continue;
+    items.push({
+      kind: 'recall',
+      ts: `${rc.issued_date || '9999-12-31'}T00:00`,
+      level: 'warn',
+      title: `미완료 리콜 · ${rc.title || ''}`,
+      label: '리콜',
+      meta: [rc.recall_id, rc.status, rc.campaign_no && rc.campaign_no !== '미입력' ? rc.campaign_no : ''].filter(Boolean).join(' · '),
+      recallId: String(rc.recall_id || '')
+    });
+  }
+  items.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+  return items.slice(0, limit);
+}
+

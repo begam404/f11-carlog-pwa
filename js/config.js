@@ -5,7 +5,7 @@ export const VEHICLE_DEFAULTS = {
   plate: 'F11 525d',
   vin: '',
   initialOdometerKm: 0,
-  tankCapacityL: 70, // F11 525d xDrive standard 70L (M5 is 80L)
+  tankCapacityL: 67, // 실측 만충 기준 67L (공칭 70L — F11 525d xDrive, M5 는 80L). 설정에서 변경 가능
   dongle: 'Vgate iCar Pro 2S (BLE 4.0)'
 };
 

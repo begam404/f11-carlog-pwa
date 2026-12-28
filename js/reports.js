@@ -14,8 +14,12 @@ import {
   formatNumber,
   isActiveRecord,
   normalizeDateStr,
-  toNumberOrNull
+  toNumberOrNull,
+  todayLocalStr,
+  addMonthsStr,
+  addDaysStr
 } from './calc.js';
+import { CATEGORY_COLORS } from './config.js';
 
 /* -------------------------------------------------------------------------- */
 /* 카테고리 분류 / 포맷 헬퍼                                                     */
@@ -257,16 +261,17 @@ export function computeUpcomingBudget(cycleStatuses, records) {
 /* 렌더: 헤드라인 / 월별 막대 / km당 비용 / 6개월 예상                            */
 /* -------------------------------------------------------------------------- */
 
-/** 최근 12개월 총액 + 월평균 헤드라인 */
-export function renderReportHeadHtml(monthly) {
+/** 최근 12개월 총액 + 월평균 헤드라인 (v22: opts.kicker 로 연 단위 라벨 대체 가능) */
+export function renderReportHeadHtml(monthly, opts = {}) {
   const m = monthly || {};
   const hasAny = (m.annualTotal || 0) > 0;
   const total = hasAny ? formatKRW(m.annualTotal) : formatKRW(0);
   const avg = hasAny && m.avgMonthly > 0 ? formatKRW(m.avgMonthly) : '-';
+  const kicker = (opts && opts.kicker) ? String(opts.kicker) : `최근 ${Number(m.months) || 12}개월 유지비`;
   return `
     <div class="report-headline">
       <div class="report-headline-main">
-        <div class="report-kicker">최근 ${Number(m.months) || 12}개월 유지비</div>
+        <div class="report-kicker">${escapeXml(kicker)}</div>
         <div class="report-total num" id="reportTotal">${total}</div>
       </div>
       <div class="report-headline-side">
@@ -281,13 +286,21 @@ export function renderReportHeadHtml(monthly) {
  * 월별 유지비 누적 막대 (Tesla cockpit 스타일 SVG).
  * @param {{ innerHTML: string }} container
  * @param {ReturnType<typeof computeMonthlySpend>} monthly
+ * @param {{ariaLabel?: string, emptyText?: string}} opts
  */
-export function renderMonthlySpendChart(container, monthly) {
+export function renderMonthlySpendChart(container, monthly, opts = {}) {
   if (!container) return;
+  container.innerHTML = monthlySpendChartHtml(monthly, opts);
+}
+
+/** 월별 유지비 누적 막대 SVG 문자열 (순수 함수 — 카드·구간 상세 모달 공용) */
+export function monthlySpendChartHtml(monthly, opts = {}) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const emptyText = o.emptyText || '최근 12개월 지출 기록이 없습니다.';
+  const ariaLabel = o.ariaLabel || '최근 12개월 월별 유지비 막대 그래프';
   const rows = (monthly && monthly.rows) || [];
   if (!rows.length || !monthly || (monthly.annualTotal || 0) <= 0) {
-    container.innerHTML = '<div class="empty-state">최근 12개월 지출 기록이 없습니다.</div>';
-    return;
+    return `<div class="empty-state">${escapeXml(emptyText)}</div>`;
   }
 
   const W = 360;
@@ -339,8 +352,8 @@ export function renderMonthlySpendChart(container, monthly) {
     }
   });
 
-  container.innerHTML = `
-    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="최근 12개월 월별 유지비 막대 그래프">
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${escapeXml(ariaLabel)}">
       <defs>
         <linearGradient id="r-fuel" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#5A82F2"/>
@@ -425,5 +438,322 @@ export function renderForecastHtml(budget) {
     </div>
     <div class="report-forecast-sub num">${subParts.join(' · ')}</div>
     <div class="report-forecast-list">${itemsHtml}</div>
+  `;
+}
+
+/* -------------------------------------------------------------------------- */
+/* v22: 연 단위 / 날짜 구간 유지비 리포트                                         */
+/*   - 카드 기본은 연 단위(올해), 전체 보기 상세는 시작일~종료일(input[type=date])     */
+/*   - 구간 경계는 YYYY-MM-DD 문자열 비교로 양 끝 포함(inclusive) — 윤년 02-29 포함    */
+/*   - 종료일이 오늘 이후일 때 미래 일자 기록은 confirmed(확정) / scheduled(예정) 분리    */
+/* -------------------------------------------------------------------------- */
+
+/** 구간 빠른 프리셋 (상세 모달) */
+export const RANGE_PRESETS = Object.freeze([
+  { key: 'thisYear', label: '올해' },
+  { key: 'lastYear', label: '작년' },
+  { key: 'recent3m', label: '최근 3개월' },
+  { key: 'all', label: '전체' }
+]);
+
+/** 카테고리 색상이 없는 사용자 정의 카테고리의 그룹 색 */
+const GROUP_COLORS = { fuel: '#3E6AE1', maint: '#30D158', other: '#8E8E93' };
+
+function isoDateOrEmpty(v) {
+  const s = normalizeDateStr(v);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+}
+
+/** 해당 연도 01-01 ~ 12-31 (양 끝 포함) */
+export function resolveYearRange(year) {
+  const y = Math.round(toNumberOrNull(year) || new Date().getFullYear());
+  return { start: `${y}-01-01`, end: `${y}-12-31` };
+}
+
+/**
+ * 빠른 프리셋 구간 계산 — 올해 / 작년 / 최근 3개월 / 전체.
+ * '전체'는 활성 기록의 최소~최대 날짜(미래 기록이 있으면 오늘 이후도 포함).
+ */
+export function resolvePresetRange(preset, records, todayStr = todayLocalStr()) {
+  const today = isoDateOrEmpty(todayStr) || todayLocalStr();
+  const ty = Number(today.slice(0, 4)) || new Date().getFullYear();
+  const dates = (records || [])
+    .filter(isActiveRecord)
+    .map((r) => isoDateOrEmpty(r.date))
+    .filter(Boolean)
+    .sort();
+  const earliest = dates.length ? dates[0] : `${ty}-01-01`;
+  const latest = dates.length ? dates[dates.length - 1] : today;
+  switch (preset) {
+    case 'lastYear':
+      return { start: `${ty - 1}-01-01`, end: `${ty - 1}-12-31` };
+    case 'recent3m':
+      return { start: addDaysStr(addMonthsStr(today, -3), 1) || today, end: today };
+    case 'all':
+      return { start: earliest, end: latest > today ? latest : today };
+    case 'thisYear':
+    default:
+      return { start: `${ty}-01-01`, end: `${ty}-12-31` };
+  }
+}
+
+function monthKeysBetween(startMonth, endMonth) {
+  const out = [];
+  let m = /^(\d{4})-(\d{2})$/.exec(startMonth);
+  const e = /^(\d{4})-(\d{2})$/.exec(endMonth);
+  if (!m || !e) return out;
+  let y = Number(m[1]);
+  let mo = Number(m[2]);
+  const ey = Number(e[1]);
+  const emo = Number(e[2]);
+  if (y > ey || (y === ey && mo > emo)) return out;
+  for (let guard = 0; guard < 2400; guard++) {
+    const key = `${y}-${String(mo).padStart(2, '0')}`;
+    out.push(key);
+    if (y === ey && mo === emo) break;
+    mo += 1;
+    if (mo > 12) { mo = 1; y += 1; }
+  }
+  return out;
+}
+
+/**
+ * v22: 날짜 구간 유지비 리포트 (순수 계산).
+ * startDate ~ endDate 양 끝 포함(inclusive) · YYYY-MM-DD 정규화 후 문자열 비교.
+ * @param {Array} records
+ * @param {string} startDate YYYY-MM-DD
+ * @param {string} endDate YYYY-MM-DD
+ * @param {string} todayStr 기준일(기본 오늘) — 종료일이 이후라도 미래 일자 기록은 scheduled 로 분리
+ */
+export function computeRangeReport(records, startDate, endDate, todayStr = todayLocalStr()) {
+  const today = isoDateOrEmpty(todayStr) || todayLocalStr();
+  let lo = isoDateOrEmpty(startDate) || today;
+  let hi = isoDateOrEmpty(endDate) || lo;
+  if (lo > hi) [lo, hi] = [hi, lo];
+
+  const active = (records || []).filter((r) => {
+    if (!isActiveRecord(r)) return false;
+    const d = isoDateOrEmpty(r.date);
+    return d && d >= lo && d <= hi;
+  });
+
+  let total = 0;
+  let confirmedTotal = 0;
+  let scheduledTotal = 0;
+  let confirmedCount = 0;
+  let scheduledCount = 0;
+  let zeroCostCount = 0;
+  let fuelTotal = 0;
+  let maintTotal = 0;
+  let otherTotal = 0;
+  let minOdo = null;
+  let maxOdo = null;
+  const catMap = new Map();
+
+  for (const r of active) {
+    const d = isoDateOrEmpty(r.date);
+    const amtRaw = toNumberOrNull(r.amount);
+    const amt = Math.max(0, amtRaw || 0);
+    const isFuture = d > today;
+    total += amt;
+    if (isFuture) { scheduledTotal += amt; scheduledCount++; } else { confirmedTotal += amt; confirmedCount++; }
+    if ((amtRaw || 0) === 0) zeroCostCount++;
+    const group = classifySpendCategory(r.category);
+    if (group === 'fuel') fuelTotal += amt;
+    else if (group === 'maint') maintTotal += amt;
+    else otherTotal += amt;
+    const cat = String(r.category || '기타').trim() || '기타';
+    const prev = catMap.get(cat) || { category: cat, group, amount: 0, count: 0 };
+    prev.amount += amt;
+    prev.count += 1;
+    catMap.set(cat, prev);
+    const odo = toNumberOrNull(r.odometer_km);
+    if (odo !== null && odo > 0) {
+      if (minOdo === null || odo < minOdo) minOdo = odo;
+      if (maxOdo === null || odo > maxOdo) maxOdo = odo;
+    }
+  }
+
+  const categories = Array.from(catMap.values())
+    .map((c) => ({
+      ...c,
+      amount: Math.round(c.amount),
+      pct: total > 0 ? Number(((c.amount / total) * 100).toFixed(1)) : 0
+    }))
+    .sort((a, b) => (b.amount - a.amount) || (b.count - a.count) || String(a.category).localeCompare(String(b.category)));
+
+  const months = monthKeysBetween(lo.slice(0, 7), hi.slice(0, 7)).map((key) => ({
+    month: key, fuel: 0, maint: 0, other: 0, total: 0, count: 0
+  }));
+  const monthByKey = new Map(months.map((m) => [m.month, m]));
+
+  const y0 = Number(lo.slice(0, 4));
+  const y1 = Number(hi.slice(0, 4));
+  const years = [];
+  for (let y = y0; y <= y1 && years.length < 400; y++) {
+    years.push({ year: String(y), fuel: 0, maint: 0, other: 0, total: 0, count: 0 });
+  }
+  const yearByKey = new Map(years.map((y) => [y.year, y]));
+
+  for (const r of active) {
+    const d = isoDateOrEmpty(r.date);
+    const amt = Math.max(0, toNumberOrNull(r.amount) || 0);
+    const group = classifySpendCategory(r.category);
+    const field = group === 'fuel' ? 'fuel' : (group === 'maint' ? 'maint' : 'other');
+    const mb = monthByKey.get(d.slice(0, 7));
+    if (mb) { mb[field] += amt; mb.total += amt; mb.count += 1; }
+    const yb = yearByKey.get(d.slice(0, 4));
+    if (yb) { yb[field] += amt; yb.total += amt; yb.count += 1; }
+  }
+  for (const m of months) { m.fuel = Math.round(m.fuel); m.maint = Math.round(m.maint); m.other = Math.round(m.other); m.total = Math.round(m.total); }
+  for (const y of years) { y.fuel = Math.round(y.fuel); y.maint = Math.round(y.maint); y.other = Math.round(y.other); y.total = Math.round(y.total); }
+
+  const maxMonthTotal = months.reduce((mx, m) => Math.max(mx, m.total), 0);
+  const maxYearTotal = years.reduce((mx, y) => Math.max(mx, y.total), 0);
+  const activeMonths = months.filter((m) => m.count > 0).length;
+  const spanKm = (minOdo !== null && maxOdo !== null && maxOdo > minOdo) ? (maxOdo - minOdo) : 0;
+
+  return {
+    start: lo,
+    end: hi,
+    today,
+    total: Math.round(total),
+    count: active.length,
+    zeroCostCount,
+    confirmedTotal: Math.round(confirmedTotal),
+    confirmedCount,
+    scheduledTotal: Math.round(scheduledTotal),
+    scheduledCount,
+    hasScheduled: scheduledCount > 0,
+    fuelTotal: Math.round(fuelTotal),
+    maintTotal: Math.round(maintTotal),
+    otherTotal: Math.round(otherTotal),
+    categories,
+    months,
+    years,
+    monthsSpan: months.length,
+    maxMonthTotal,
+    maxYearTotal,
+    activeMonths,
+    avgMonthly: activeMonths > 0 ? Math.round(total / activeMonths) : 0,
+    minOdo,
+    maxOdo,
+    spanKm,
+    totalPerKm: spanKm > 0 ? Math.round(total / spanKm) : null,
+    fuelPerKm: spanKm > 0 ? Math.round(fuelTotal / spanKm) : null,
+    maintPerKm: spanKm > 0 ? Math.round((total - fuelTotal) / spanKm) : null
+  };
+}
+
+/**
+ * 구간에 미래 일자(예정) 기록이 있으면 확정 vs 예정 금액을 나눠 보여 준다.
+ * opts.id 로 요소 id 를 바꿀 수 있다(카드와 상세 모달이 같은 화면에 중복 id 를 만들지 않게).
+ */
+export function renderScheduledSplitHtml(report, opts = {}) {
+  const r = report || {};
+  if (!r.hasScheduled) return '';
+  const id = (opts && opts.id) || 'reportScheduledSplit';
+  const dayTxt = String(r.today || '').slice(5).replace('-', '.');
+  return `
+    <div class="report-scheduled" id="${escapeXml(id)}">
+      <span class="badge amber">예정 포함</span>
+      <span class="report-scheduled-main">확정 <span class="muted">(오늘 ${escapeXml(dayTxt)}까지)</span></span>
+      <span class="report-scheduled-val num">${formatKRW(r.confirmedTotal || 0)}</span>
+      <span class="report-scheduled-sep">/</span>
+      <span class="report-scheduled-main">예정 <span class="muted">(${r.scheduledCount || 0}건, 이후)</span></span>
+      <span class="report-scheduled-val scheduled num">${formatKRW(r.scheduledTotal || 0)}</span>
+    </div>
+  `;
+}
+
+function renderYearlySpendRowsHtml(years) {
+  const list = (years || []).filter((y) => y && y.year);
+  const max = list.reduce((mx, y) => Math.max(mx, y.total || 0), 0);
+  if (!list.length || max <= 0) return '<div class="empty-state">선택한 구간에 지출 기록이 없습니다.</div>';
+  return list.map((y) => {
+    const w = Math.max(2, Math.min(100, Math.round(((y.total || 0) / max) * 100)));
+    return `
+      <div class="spend-row" data-range-year="${escapeXml(y.year)}">
+        <div class="spend-top">
+          <span><strong>${escapeXml(y.year)}년</strong> <span class="muted">(${y.count}건)</span></span>
+          <span class="num"><strong>${formatKRW(y.total)}</strong></span>
+        </div>
+        <div class="progress"><div class="progress-fill" style="width:${w}%;background:#3E6AE1"></div></div>
+      </div>
+    `;
+  }).join('');
+}
+
+/**
+ * v22: 구간 유지비 리포트 상세 본문 HTML (순수 함수 — 모달 #reportRangeBody 에 삽입).
+ * 총 지출·월평균 / 확정·예정 분리 / 카테고리별 합계·비율 막대 / 주행거리·km당 유지비 / 월별(또는 연도별) 지출.
+ */
+export function renderRangeReportHtml(report) {
+  const r = report || {};
+  const start = escapeXml(r.start || '');
+  const end = escapeXml(r.end || '');
+  const total = Number(r.total) || 0;
+  const count = Number(r.count) || 0;
+  const hasAny = count > 0;
+  const head = `
+    <div class="report-headline">
+      <div class="report-headline-main">
+        <div class="report-kicker">구간 유지비 · ${start} ~ ${end}</div>
+        <div class="report-total num" id="rangeTotal">${formatKRW(total)}</div>
+      </div>
+      <div class="report-headline-side">
+        <div class="report-kicker">월평균</div>
+        <div class="report-avg num" id="rangeAvgMonthly">${hasAny && r.avgMonthly > 0 ? formatKRW(r.avgMonthly) : '-'}</div>
+      </div>
+    </div>
+    ${renderScheduledSplitHtml(r)}
+    <div class="range-meta num" id="rangeMeta">기록 ${count}건${r.zeroCostCount ? ` · 무상/0원 ${r.zeroCostCount}건` : ''} · ${Number(r.monthsSpan) || 0}개월 구간</div>
+  `;
+  if (!hasAny) {
+    return `${head}<div class="empty-state">선택한 구간에 지출 기록이 없습니다.</div>`;
+  }
+
+  const cats = r.categories || [];
+  const catHtml = cats.map((c) => {
+    const color = CATEGORY_COLORS[c.category] || GROUP_COLORS[c.group] || '#3E6AE1';
+    const w = c.pct > 0 ? Math.max(2, Math.min(100, c.pct)) : 0;
+    return `
+      <div class="spend-row" data-range-cat="${escapeXml(c.category)}">
+        <div class="spend-top">
+          <span><span class="legend-dot" style="background:${color};margin-right:6px"></span><strong>${escapeXml(c.category)}</strong> <span class="muted">(${c.count}건)</span></span>
+          <span class="num"><strong>${formatKRW(c.amount)}</strong> <span class="muted">${c.pct}%</span></span>
+        </div>
+        <div class="progress"><div class="progress-fill" style="width:${w}%;background:${color}"></div></div>
+      </div>
+    `;
+  }).join('');
+
+  const perKm = renderPerKmHtml({
+    spanKm: r.spanKm,
+    totalPerKm: r.totalPerKm,
+    fuelPerKm: r.fuelPerKm,
+    maintPerKm: r.maintPerKm
+  });
+
+  const manyMonths = (r.months || []).length > 24;
+  const trendTitle = manyMonths ? '연도별 지출' : '월별 지출';
+  const trendHtml = manyMonths
+    ? renderYearlySpendRowsHtml(r.years)
+    : monthlySpendChartHtml({
+      rows: r.months || [],
+      maxTotal: r.maxMonthTotal || 0,
+      annualTotal: total,
+      annualFuel: r.fuelTotal || 0,
+      annualMaint: r.maintTotal || 0,
+      annualOther: r.otherTotal || 0
+    }, { ariaLabel: '선택 구간 월별 유지비 막대 그래프', emptyText: '선택한 구간에 지출 기록이 없습니다.' });
+
+  return `${head}
+    <div class="report-section-title">카테고리별 합계</div>
+    <div id="rangeCategoryList">${catHtml}</div>
+    <div class="report-section-title">주행거리 · km당 유지비</div>
+    <div id="rangePerKm">${perKm}</div>
+    <div class="report-section-title">${trendTitle}</div>
+    <div id="rangeTrend">${trendHtml}</div>
   `;
 }

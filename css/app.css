@@ -1356,3 +1356,86 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 
 /* v21: 기록 모달 — 주행거리 자동 프리필 힌트 (1줄, 조용히) */
 .field-auto-hint { display: block; margin-top: -3px; font-size: 10px; line-height: 1.25; color: var(--text-mute); letter-spacing: 0.01em; }
+
+/* -------------------------------------------------------------------------- */
+/* v22: 1탭 홈 — 연 단위 유지비 리포트(연도 선택·전체 보기·확정/예정 분리)             */
+/*      구간 상세 모달(날짜 선택·프리셋) · 전체 기록 더 보기                          */
+/* -------------------------------------------------------------------------- */
+.year-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-ctl);
+  padding: 2px;
+}
+.year-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
+  color: var(--text-dim);
+}
+.year-nav-btn:active { background: #1E1E20; color: var(--text); }
+.year-nav-btn:focus-visible { outline: none; border: 1px solid var(--blue); }
+.year-nav-btn:disabled { opacity: 0.3; cursor: default; }
+.year-nav-label {
+  min-width: 46px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+#reportHead { cursor: pointer; border-radius: var(--radius-ctl); }
+#reportHead:active { opacity: 0.85; }
+#reportHead:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--blue); }
+
+/* 구간에 미래 일자(예정) 기록이 있을 때 확정 vs 예정 금액 분리 표시 */
+.report-scheduled {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin: 8px 0 2px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 159, 10, 0.32);
+  background: rgba(255, 159, 10, 0.07);
+  border-radius: var(--radius-ctl);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.report-scheduled-main { color: var(--text-dim); }
+.report-scheduled-val { font-weight: 600; color: var(--text); white-space: nowrap; }
+.report-scheduled-val.scheduled { color: var(--amber); }
+.report-scheduled-sep { color: var(--text-mute); }
+.range-meta { margin: 2px 0 0; font-size: 10.5px; color: var(--text-mute); }
+
+/* 유지비 리포트 상세 모달 — 프리셋 · 시작일~종료일 날짜 선택 */
+.range-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.range-presets .chip { height: 30px; padding: 0 11px; font-size: 11.5px; }
+.range-date-row { display: flex; align-items: flex-end; gap: 8px; margin-bottom: 12px; }
+.range-field { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; margin-bottom: 0; }
+.range-field span { font-size: 10.5px; font-weight: 500; color: var(--text-dim); }
+.range-field input[type="date"] {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 8px;
+  border-radius: var(--radius-ctl);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.range-field input[type="date"]:focus { outline: none; border-color: var(--blue); }
+.range-date-sep { flex: 0 0 auto; padding-bottom: 11px; color: var(--text-mute); font-size: 12px; }
+#reportRangeBody .report-headline { margin-top: 2px; }
+
+/* 전체 기록 페이지네이션 — 더 보기 (+N건) */
+.record-more-btn { margin-top: 4px; }
+.record-more-count { margin-top: -2px; text-align: center; font-size: 10.5px; color: var(--text-mute); letter-spacing: 0.01em; }
