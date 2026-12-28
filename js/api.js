@@ -80,15 +80,122 @@ export async function callGas(settings, action, payload = {}, timeoutMs = REQUES
   }
 }
 
+/**
+ * Pure helper (846a22c 이식): merge pending & FAILED outbox mutations into a freshly pulled
+ * server snapshot so offline/quarantined entries never vanish from the UI on sync_all.
+ */
+export function mergeOutboxIntoSnapshot(snapshot, outboxItems = []) {
+  const records = Array.isArray(snapshot.records) ? snapshot.records.map((r) => ({ ...r })) : [];
+  const cycles = Array.isArray(snapshot.cycles) ? snapshot.cycles.map((c) => ({ ...c })) : [];
+  const recalls = Array.isArray(snapshot.recalls) ? snapshot.recalls.map((r) => ({ ...r })) : [];
+  const obdScans = Array.isArray(snapshot.obdScans) ? snapshot.obdScans.map((s) => ({ ...s })) : [];
+
+  const sorted = [...(outboxItems || [])].sort((a, b) =>
+    String(a.created_at || '').localeCompare(String(b.created_at || ''))
+  );
+
+  const hasRecord = (tx, id) => records.some((r) =>
+    (tx && String(r.tx_id || '') === tx) || (id && String(r.id || '') === id));
+  const mergeRecord = (p) => {
+    const tx = String(p.tx_id || '');
+    const id = String(p.id || '');
+    const idx = id ? records.findIndex((r) => String(r.id || '') === id) : -1;
+    if (idx >= 0) records[idx] = { ...records[idx], ...p };
+    else if (!hasRecord(tx, id)) records.push({ ...p });
+  };
+  const mergeCycle = (p) => {
+    const code = String(p.part_code || '');
+    if (!code) return;
+    const idx = cycles.findIndex((c) => String(c.part_code || '') === code);
+    if (idx >= 0) cycles[idx] = { ...cycles[idx], ...p };
+    else cycles.push({ ...p });
+  };
+  const mergeRecall = (p) => {
+    const rid = String(p.recall_id || '');
+    if (!rid) return;
+    const idx = recalls.findIndex((r) => String(r.recall_id || '') === rid);
+    if (idx >= 0) recalls[idx] = { ...recalls[idx], ...p };
+    else recalls.push({ ...p });
+  };
+
+  for (const item of sorted) {
+    if (!item || !item.action) continue;
+    const p = item.payload || {};
+    switch (item.action) {
+      case 'append_obd': {
+        const tx = String(p.tx_id || item.tx_id || '');
+        if (tx && !obdScans.some((s) => String(s.tx_id || '') === tx)) {
+          obdScans.push({ ...p, tx_id: tx });
+        }
+        break;
+      }
+      case 'append_record': {
+        const tx = String(p.tx_id || item.tx_id || '');
+        const id = String(p.id || '');
+        if (!hasRecord(tx, id)) records.push({ ...p, tx_id: tx || p.tx_id });
+        break;
+      }
+      case 'check_maintenance': {
+        const rec = p.record;
+        if (rec && typeof rec === 'object') {
+          const tx = String(rec.tx_id || p.tx_id || item.tx_id || '');
+          const id = String(rec.id || '');
+          if (!hasRecord(tx, id)) records.push({ ...rec, tx_id: tx || rec.tx_id });
+        }
+        break;
+      }
+      case 'update_record': {
+        mergeRecord(p);
+        break;
+      }
+      case 'delete_record': {
+        const id = String(p.id || '');
+        const idx = id ? records.findIndex((r) => String(r.id || '') === id) : -1;
+        if (idx >= 0) {
+          records[idx].deleted_at = p.deleted_at || records[idx].deleted_at || new Date().toISOString();
+        }
+        break;
+      }
+      case 'upsert_cycle': {
+        mergeCycle(p);
+        break;
+      }
+      case 'update_recall': {
+        mergeRecall(p);
+        break;
+      }
+      case 'bulk_import': {
+        for (const r of Array.isArray(p.records) ? p.records : []) mergeRecord(r || {});
+        for (const c of Array.isArray(p.cycles) ? p.cycles : []) mergeCycle(c || {});
+        for (const r of Array.isArray(p.recalls) ? p.recalls : []) mergeRecall(r || {});
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  return {
+    records,
+    cycles,
+    recalls,
+    obdScans,
+    meta: snapshot.meta ? { ...snapshot.meta } : {}
+  };
+}
+
 export async function pullAll(settings) {
   const res = await callGas(settings, 'sync_all', {}, 12000);
-  const snapshot = {
+  const rawSnapshot = {
     records: Array.isArray(res.records) ? res.records : [],
     cycles: Array.isArray(res.cycles) ? res.cycles : [],
     recalls: Array.isArray(res.recalls) ? res.recalls : [],
     obdScans: Array.isArray(res.obdScans) ? res.obdScans : [],
     meta: { serverTime: res.serverTime || new Date().toISOString() }
   };
+  // 846a22c: 오프라인·격리(failed) outbox 변이는 서버 스냅샷에 없어도 화면에서 사라지지 않게 합친다
+  const outboxItems = await listOutbox();
+  const snapshot = mergeOutboxIntoSnapshot(rawSnapshot, outboxItems);
   await saveFullSnapshot(snapshot);
   return snapshot;
 }
@@ -300,31 +407,49 @@ export async function retryOutboxItem(settings, txId, { onProgress = null, onIte
   return { found: true, ...outcome, remaining, info };
 }
 
-export async function enqueueAction(settings, action, payload, txId = generateUuid(), onProgress = null, flushOptions = null) {
-  const item = {
-    tx_id: txId,
-    action,
-    payload: { ...payload, tx_id: txId },
-    created_at: new Date().toISOString(),
-    retries: 0,
-    last_error: ''
+export async function enqueueMany(settings, actions, onProgress = null, flushOptions = {}) {
+  const items = Array.isArray(actions) ? actions : [];
+  const emptyRes = async () => {
+    const remaining = (await listOutbox()).length;
+    return { queued: true, synced: remaining === 0, flushed: 0, remaining, errors: [], uploaded: 0, deduped: 0, failed: 0 };
   };
-  await addOutboxItem(item);
+  if (!items.length) return emptyRes();
+
+  // created_at 을 1ms 씩 전진시켜 FIFO 순서를 결정론적으로 유지한다 (846a22c enqueueMany)
+  const base = Date.now();
+  for (let i = 0; i < items.length; i++) {
+    const a = items[i];
+    const txId = a.txId || (a.payload && a.payload.tx_id) || generateUuid();
+    await addOutboxItem({
+      tx_id: txId,
+      action: a.action,
+      payload: { ...a.payload, tx_id: txId },
+      status: 'pending',
+      created_at: new Date(base + i).toISOString(),
+      retries: 0,
+      last_error: ''
+    });
+  }
 
   if (!isGasConfigured(settings) || !isOnline_()) {
     const remaining = (await listOutbox()).length;
-    return { queued: true, synced: false, tx_id: txId, remaining };
+    return { queued: true, synced: false, flushed: 0, remaining, errors: [], uploaded: 0, deduped: 0, failed: 0 };
   }
 
   const res = await flushOutbox(settings, onProgress, flushOptions || {});
   return {
     queued: true,
-    synced: res.remaining === 0 && res.errors.length === 0 && res.failed === 0,
-    tx_id: txId,
+    synced: res.remaining === 0 && res.failed === 0 && res.errors.length === 0,
+    flushed: res.flushed,
     remaining: res.remaining,
     errors: res.errors,
     uploaded: res.uploaded,
     deduped: res.deduped,
     failed: res.failed
   };
+}
+
+export async function enqueueAction(settings, action, payload, txId = generateUuid(), onProgress = null, flushOptions = null) {
+  const res = await enqueueMany(settings, [{ action, payload, txId }], onProgress, flushOptions || {});
+  return { ...res, tx_id: txId };
 }

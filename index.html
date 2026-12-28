@@ -8,15 +8,15 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>차계부</title>
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=19">
-  <link rel="icon" type="image/png" sizes="512x512" href="./icons/icon-512.png?v=19">
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=19">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=20">
+  <link rel="icon" type="image/png" sizes="512x512" href="./icons/icon-512.png?v=20">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=20">
   <link rel="stylesheet" href="./css/app.css">
 </head>
 <body>
   <!-- v16 시작 화면: 화이트 스튜디오 F11 전체 화면 (아이콘·문구 없음). 앱 셸 준비 후 app.js 가 페이드아웃 -->
   <div id="appSplash" class="app-splash" aria-hidden="true">
-    <img class="app-splash-car" src="./icons/splash-f11.jpg?v=19" alt="" decoding="async" fetchpriority="high">
+    <img class="app-splash-car" src="./icons/splash-f11.jpg?v=20" alt="" decoding="async" fetchpriority="high">
   </div>
   <header class="app-header">
     <div class="header-row">
@@ -246,7 +246,7 @@
       <div class="obd-action-card" id="qrScanCard">
         <div class="obd-action-head">
           <div class="obd-action-title">iDrive QR 회수</div>
-          <span class="badge">F11QR v1</span>
+          <span class="badge">F11QR v1/v2</span>
         </div>
         <button id="btnQrScan" class="btn full big">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v3M14 20h3M20 20h1"/></svg>
@@ -257,7 +257,18 @@
           <span>사진첩에서 불러오기</span>
         </button>
         <input type="file" id="qrGalleryFile" accept="image/*" multiple class="file-input-native hidden">
-        <div class="field-hint">HU_NBT 주행요약 QR(F11QR v1)을 후면 카메라로 스캔하거나, 사진첩의 화면 캡처·사진에서 불러와 같은 검증 경로로 OBD스캔 시트에 업로드합니다. 페이지가 여러 장이면 자동으로 이어서 수신합니다.</div>
+        <div class="field-hint">HU_NBT 주행요약 QR(F11QR v1/v2)을 후면 카메라로 스캔하거나, 사진첩의 화면 캡처·사진에서 불러와 같은 검증 경로로 OBD스캔 시트에 업로드합니다. 페이지가 여러 장이면 자동으로 이어서 수신하고, QR에 유효한 주행거리(odometer_km)가 있으면 시트와 총 주행거리에 반영합니다.</div>
+      </div>
+
+      <!-- v20: NEXT6 R4 진단 스냅샷 카드 (F11QR v2 확장 필드 — 인젝터·8HP 클러치·VTG·IBS·EGR) -->
+      <div id="r4SnapshotCard" class="card">
+        <div class="card-header">
+          <h2 class="card-title">R4 진단 스냅샷</h2>
+          <span class="card-sub" id="r4SnapshotSub">대기 중</span>
+        </div>
+        <div id="r4SnapshotBody">
+          <div class="empty-state">R4 데이터 없음 (NBT v2 인코더 대기)</div>
+        </div>
       </div>
 
       <div class="card" id="obdAnalysisCard">

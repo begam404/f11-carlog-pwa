@@ -1247,3 +1247,83 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .fuel-hint-tofull { font-size: 11px; font-weight: 500; color: var(--text-dim); }
 .fuel-hint .pill-btn { flex: 0 0 auto; height: 30px; padding: 0 10px; }
 .fuel-hint .pill-btn:disabled { opacity: 0.65; color: var(--text-dim); cursor: default; }
+
+/* v20: R4 diagnostic snapshot card (F11QR v2 — 6WA amber/dark cockpit tone) */
+.inj-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.inj-box {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 6px;
+  text-align: center;
+}
+.inj-box.emerald { border-color: rgba(48, 209, 88, 0.50); background: rgba(48, 209, 88, 0.08); }
+.inj-box.amber { border-color: rgba(255, 159, 10, 0.55); background: rgba(255, 159, 10, 0.09); }
+.inj-box.rose { border-color: rgba(255, 69, 58, 0.60); background: rgba(255, 69, 58, 0.11); }
+.inj-label {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  font-weight: 600;
+}
+.inj-val {
+  font-size: 14px;
+  font-weight: 800;
+  margin-top: 2px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.inj-box.emerald .inj-val { color: #6EE087; }
+.inj-box.amber .inj-val { color: #FFB340; }
+.inj-box.rose .inj-val { color: #FF6961; }
+
+.clutch-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.clutch-table th,
+.clutch-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 8px;
+  text-align: right;
+}
+.clutch-table th:first-child,
+.clutch-table td:first-child {
+  text-align: left;
+  color: var(--text-dim);
+  font-weight: 600;
+}
+.clutch-table th {
+  font-size: 10.5px;
+  color: var(--amber);
+  background: var(--panel-2);
+}
+.r4-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.r4-metric-grid .metric-cell {
+  padding: 8px 9px;
+  border-radius: 8px;
+}
+.r4-metric-grid .metric-cell .m-label {
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.r4-metric-grid .metric-cell .m-val {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+@media (min-width: 520px) { .r4-metric-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
