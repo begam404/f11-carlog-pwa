@@ -72,7 +72,7 @@ import { QrTripCollector, createQrScanner, decodeQrFromImageFile, formatVideoDia
 
 const $ = (id) => document.getElementById(id);
 /** 화면에 표시하는 앱 버전 (sw.js CACHE_NAME·index.html ?v= 와 같이 올린다) */
-const APP_VERSION = 'v22';
+const APP_VERSION = 'v23';
 
 const state = {
   settings: {
@@ -4734,7 +4734,7 @@ async function boot() {
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=22').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=23').catch(() => {});
   }
 
   await applyLatestObdOdometer_();

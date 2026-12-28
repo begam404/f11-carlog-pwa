@@ -9,6 +9,7 @@
  *   D. calc.js — sortCyclesWithSnoozeLast / isSnoozedCycle (미루기 항목 최하단)
  *   E. calc.js — buildNotableLogItems (눈에 띄는 로그 → OBD 스냅샷 인덱스/ID·리콜 ID 매핑)
  *   F. 탱크 기본값 분리 — 앱 설정·잔량 제안 67L · F11QR 공용 와이어 계약 F11QR_FUEL_TANK_L 70L
+ *   F2. v23 잔량 제안 경계값 — 67L/70L 설정 × 만땅/42.5L/0L/null(fuel_pct 폴백)
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -508,4 +509,101 @@ test('F1. 앱 탱크 기본값 67L 유지 · F11QR 공용 와이어 계약 F11QR
   assert.equal(hint.tankL, 67);
   assert.equal(hint.pct, 50); // 33.5 / 67
   assert.equal(hint.litersToFull, 33.5); // 67 - 33.5
+});
+
+/* -------------------------------------------------------------------------- */
+/* F2. v23 잔량 제안 경계값 — fuel_l ÷ 설정 탱크 우선, L 부재 시에만 fuel_pct   */
+/* -------------------------------------------------------------------------- */
+
+function tripScan(fuelL, fuelPct = undefined, stamp = '2026-12-28 10:00') {
+  const row = { tx_id: `h_${seq++}`, source: 'nbt_most2_trip', scanned_at: stamp };
+  if (fuelL !== undefined) row.fuel_l = fuelL;
+  if (fuelPct !== undefined) {
+    row.fuel_pct = fuelPct;
+    row.fuel_level_pct = fuelPct;
+  }
+  return row;
+}
+
+test('F2a. 67L 설정 — 만땅 67L(QR fuel_pct 95.7 무시) → 100% · 가득까지 0L · 적용 시 만땅', () => {
+  const h = findLatestTripFuelHint([tripScan(67, 95.7)], [], 67);
+  assert.equal(h.tankL, 67);
+  assert.equal(h.fuelL, 67);
+  assert.equal(h.pct, 100); // 70L 기준 fuel_pct 95.7 대신 67/67
+  assert.equal(h.litersToFull, 0);
+  // [잔량 적용] 버튼: Math.round(pct) → 100%, 98 이상이면 '가득 채움' 체크
+  const applyPct = Math.max(0, Math.min(100, Math.round(h.pct)));
+  assert.equal(applyPct, 100);
+  assert.equal(applyPct >= 98, true);
+});
+
+test('F2b. 67L 설정 — 42.5L(QR fuel_pct 60.7 무시) → 63.4% · 가득까지 24.5L', () => {
+  const h = findLatestTripFuelHint([tripScan(42.5, 60.7)], [], 67);
+  assert.equal(h.pct, 63.4); // 42.5 / 67 = 63.43%
+  assert.equal(h.litersToFull, 24.5);
+});
+
+test('F2c. 67L 설정 — 0L → 0% · 가득까지 67L (fuel_pct 폴백 금지)', () => {
+  const h = findLatestTripFuelHint([tripScan(0, 60.7)], [], 67);
+  assert.equal(h.fuelL, 0);
+  assert.equal(h.pct, 0);
+  assert.equal(h.litersToFull, 67);
+});
+
+test('F2d. 70L 설정 — 만땅 70L → 100% · 42.5L → 60.7% · 0L → 0%', () => {
+  const full = findLatestTripFuelHint([tripScan(70, 95.7)], [], 70);
+  assert.equal(full.tankL, 70);
+  assert.equal(full.pct, 100);
+  assert.equal(full.litersToFull, 0);
+
+  const mid = findLatestTripFuelHint([tripScan(42.5, 12.3)], [], 70);
+  assert.equal(mid.pct, 60.7); // 42.5 / 70 = 60.71%
+  assert.equal(mid.litersToFull, 27.5);
+
+  const empty = findLatestTripFuelHint([tripScan(0, 12.3)], [], 70);
+  assert.equal(empty.pct, 0);
+  assert.equal(empty.litersToFull, 70);
+});
+
+test('F2e. fuel_l 부재(null/빈값) 시에만 fuel_pct 폴백 — 67L·70L 설정', () => {
+  const h67 = findLatestTripFuelHint([tripScan(null, 60.7)], [], 67);
+  assert.equal(h67.fuelL, null);
+  assert.equal(h67.pct, 60.7);
+  assert.equal(h67.litersToFull, 26.3); // (100-60.7)/100*67
+
+  const h70 = findLatestTripFuelHint([tripScan(undefined, 60.7)], [], 70);
+  assert.equal(h70.fuelL, null);
+  assert.equal(h70.pct, 60.7);
+  assert.equal(h70.litersToFull, 27.5);
+
+  // 빈 문자열 fuel_l + fuel_level_pct 만 있는 행도 폴백
+  const emptyStr = findLatestTripFuelHint([
+    { tx_id: 'e1', source: 'nbt_most2_trip', scanned_at: '2026-12-28 10:00', fuel_l: '', fuel_level_pct: 95.7 }
+  ], [], 67);
+  assert.equal(emptyStr.fuelL, null);
+  assert.equal(emptyStr.pct, 95.7);
+
+  // qrTrips payload 에 fuel_l 없이 fuel_pct 만 있어도 폴백
+  const fromQr = findLatestTripFuelHint([], [
+    { tx_id: 'q1', received_at: '2026-12-28T01:00:00Z', payload: { tx_id: 'q1', source: 'nbt_most2_trip', fuel_pct: 60.7 } }
+  ], 67);
+  assert.equal(fromQr.pct, 60.7);
+});
+
+test('F2f. 경계·이상값 — 탱크 초과 clamp 100 · 음수 fuel_l 은 없는 값 · 기본 탱크 67L', () => {
+  // 탱크보다 많은 fuel_l 도 100% 로 clamp
+  const over = findLatestTripFuelHint([tripScan(80, 50)], [], 67);
+  assert.equal(over.pct, 100);
+  assert.equal(over.litersToFull, 0);
+
+  // 음수 fuel_l 은 무효 — fuel_pct 로 폴백, 그것도 없으면 후보 제외
+  const negWithPct = findLatestTripFuelHint([tripScan(-3, 50)], [], 67);
+  assert.equal(negWithPct.fuelL, null);
+  assert.equal(negWithPct.pct, 50);
+  assert.equal(findLatestTripFuelHint([tripScan(-3)], [], 67), null);
+
+  // 설정값 미지정(기본 67L)에서도 fuel_l ÷ 67 우선
+  const def = findLatestTripFuelHint([tripScan(67, 95.7)], [], undefined);
+  assert.equal(def.tankL, 67);
+  assert.equal(def.pct, 100);
 });
