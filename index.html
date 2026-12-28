@@ -8,15 +8,15 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>차계부</title>
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=20">
-  <link rel="icon" type="image/png" sizes="512x512" href="./icons/icon-512.png?v=20">
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=20">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=21">
+  <link rel="icon" type="image/png" sizes="512x512" href="./icons/icon-512.png?v=21">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=21">
   <link rel="stylesheet" href="./css/app.css">
 </head>
 <body>
   <!-- v16 시작 화면: 화이트 스튜디오 F11 전체 화면 (아이콘·문구 없음). 앱 셸 준비 후 app.js 가 페이드아웃 -->
   <div id="appSplash" class="app-splash" aria-hidden="true">
-    <img class="app-splash-car" src="./icons/splash-f11.jpg?v=20" alt="" decoding="async" fetchpriority="high">
+    <img class="app-splash-car" src="./icons/splash-f11.jpg?v=21" alt="" decoding="async" fetchpriority="high">
   </div>
   <header class="app-header">
     <div class="header-row">
@@ -277,6 +277,17 @@
           <span class="card-sub num" id="obdAnalysisMeta"></span>
         </div>
         <div id="obdAnalysisSummary"></div>
+      </div>
+
+      <!-- v21: 트립별 구간연비 (OBD스캔 odometer_km/trip_km + fuel_l) -->
+      <div class="card" id="tripMpgCard">
+        <div class="card-header">
+          <h2 class="card-title">트립별 구간연비</h2>
+          <span class="card-sub num" id="tripMpgMeta">0구간</span>
+        </div>
+        <div id="tripMpgBody">
+          <div class="empty-state">구간연비를 계산할 주행요약이 아직 없습니다.</div>
+        </div>
       </div>
 
       <div class="obd-action-card">
