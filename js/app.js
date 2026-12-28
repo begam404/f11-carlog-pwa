@@ -14,6 +14,7 @@ import {
   previewFuelEntry,
   findLatestTripFuelHint,
   computeTripFuelEfficiency,
+  computePreciseTripKmPerL,
   computeCycleStatuses,
   computeSpendSummary,
   collectCategories,
@@ -72,7 +73,7 @@ import { QrTripCollector, createQrScanner, decodeQrFromImageFile, formatVideoDia
 
 const $ = (id) => document.getElementById(id);
 /** 화면에 표시하는 앱 버전 (sw.js CACHE_NAME·index.html ?v= 와 같이 올린다) */
-const APP_VERSION = 'v23';
+const APP_VERSION = 'v24';
 
 const state = {
   settings: {
@@ -1546,6 +1547,8 @@ function renderRecentLogs() {
     if (bv !== null && !flags.some((f) => /배터리|전압/.test(f.text))) parts.push(`${bv} V`);
     const clt = scanNum_(s, ['coolant_c', 'max_clt_c']);
     if (clt !== null) parts.push(`냉각 ${clt} °C`);
+    const rlTripFuel = scanTripFuelL_(s);
+    if (rlTripFuel !== null) parts.push(`소모 ${fmtTripFuelL_(rlTripFuel)}L`);
     items.push({
       ts: scanStamp_(s) ? kstStamp_(s) : '', // KST 정규화 정렬 키 (시각 결측은 맨 뒤)
       kind: 'obd',
@@ -1745,7 +1748,7 @@ function hasR4Data_(rec) {
     hasVal_(rec.ibs_v) || hasVal_(rec.ibs_current_a) || hasVal_(rec.batt_temp_c) || hasVal_(rec.alt_max_a) ||
     hasVal_(rec.max_fuel_temp_c) || hasVal_(rec.rail_max_dev_bar) || hasVal_(rec.boost_max_dev_bar) ||
     hasVal_(rec.idle_maf_kgh) || hasVal_(rec.clutch_a_fill_mbar) || Array.isArray(rec.clutch_fill_mbar) ||
-    hasVal_(rec.vtg_oil_age) || hasVal_(rec.vtg_wear)
+    hasVal_(rec.vtg_oil_age) || hasVal_(rec.vtg_wear) || hasVal_(rec.trip_fuel_l)
   );
 }
 
@@ -1806,7 +1809,8 @@ function renderR4SnapshotCard_() {
     ['부스트 최대편차', hasVal_(r.boost_max_dev_bar) ? `${r.boost_max_dev_bar} bar` : '-'],
     ['공회전 MAF', hasVal_(r.idle_maf_kgh) ? `${r.idle_maf_kgh} kg/h` : '-'],
     ['VTG 오일 나이', hasVal_(r.vtg_oil_age) ? formatNumber(r.vtg_oil_age) : '-'],
-    ['VTG 마모', hasVal_(r.vtg_wear) ? formatNumber(r.vtg_wear) : '-']
+    ['VTG 마모', hasVal_(r.vtg_wear) ? formatNumber(r.vtg_wear) : '-'],
+    ['트립 연료소모', hasVal_(r.trip_fuel_l) ? `${fmtTripFuelL_(r.trip_fuel_l)} L` : '-']
   ];
   const metricHtml = metrics.map(([label, val]) => `
     <div class="metric-cell">
@@ -1858,6 +1862,26 @@ function fmtTripMpg_(v) {
   return Number.isFinite(n) ? n.toFixed(1) : '-';
 }
 
+/* v24: trip_fuel_l(0.01 L 단위 실측 트립 연료) 표시 — 최대 소수 2자리, 불필요한 0 제거 */
+function fmtTripFuelL_(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '-';
+  return String(Math.round(v * 100) / 100);
+}
+
+/* v24: 스캔 행의 유효 trip_fuel_l (>= 0.05 L) — 직접 필드 우선, 없으면 raw_json 안에서 찾는다. */
+function scanTripFuelL_(scan) {
+  if (!scan || typeof scan !== 'object') return null;
+  let v = toNumberOrNull(scan.trip_fuel_l);
+  if ((v === null || v < 0.05) && scan.raw_json) {
+    try {
+      const o = typeof scan.raw_json === 'object' ? scan.raw_json : JSON.parse(scan.raw_json);
+      v = toNumberOrNull(o && o.trip_fuel_l);
+    } catch (_e) { /* raw_json 파싱 실패는 무시 */ }
+  }
+  return v !== null && v >= 0.05 ? v : null;
+}
+
 /* v21: 최신 스캔 이력 행(tx_id = 계산 row key)별 구간거리·구간연비 힌트 맵. */
 function buildTripSegHintMap_(res) {
   const map = new Map();
@@ -1866,7 +1890,9 @@ function buildTripSegHintMap_(res) {
     map.set(key, hint);
   };
   for (const seg of (res && res.segments) || []) {
-    put(seg.toKey, { kind: 'segment', distanceKm: seg.distanceKm, kmPerL: seg.kmPerL });
+    put(seg.toKey, seg.precise
+      ? { kind: 'precise', distanceKm: seg.distanceKm, fuelL: seg.fuelL, kmPerL: seg.kmPerL }
+      : { kind: 'segment', distanceKm: seg.distanceKm, kmPerL: seg.kmPerL });
   }
   const sk = (res && res.skipped) || {};
   for (const s of sk.short || []) {
@@ -1879,6 +1905,7 @@ function buildTripSegHintMap_(res) {
 
 function tripSegHintText_(hint) {
   if (!hint) return '';
+  if (hint.kind === 'precise') return `+${fmtTripQty_(hint.distanceKm)} km · 소모 ${fmtTripFuelL_(hint.fuelL)}L · ${fmtTripMpg_(hint.kmPerL)} km/L`;
   if (hint.kind === 'segment') return `+${fmtTripQty_(hint.distanceKm)} km · ${fmtTripMpg_(hint.kmPerL)} km/L`;
   if (hint.kind === 'short') return `+${fmtTripQty_(hint.dKm)} km · 누적 중`;
   if (hint.kind === 'refuel') return '주유리셋';
@@ -1892,7 +1919,7 @@ function renderTripMpgCard_() {
   if (!body) return;
   const res = computeTripFuelEfficiency(state.obdScans || []);
   if (meta) meta.textContent = res.segmentCount ? `유효 ${res.segmentCount}구간` : '0구간';
-  const caption = '<div class="field-hint trip-mpg-caption">탱크 잔량(정수 L) 기준 추정치 · 30km/2L 이상 구간</div>';
+  const caption = '<div class="field-hint trip-mpg-caption">트립 연료 실측(trip_fuel_l) 우선 · 없으면 탱크 잔량 기준 30km/2L 이상</div>';
   if (!res.segmentCount) {
     body.innerHTML = `
       <div class="empty-state">구간연비를 계산할 주행요약이 아직 없습니다.</div>
@@ -1901,11 +1928,14 @@ function renderTripMpgCard_() {
     return;
   }
   const latest = res.latest;
+  const segDeltaText_ = (s) => (s.precise
+    ? `+${fmtTripQty_(s.distanceKm)} km / 소모 ${fmtTripFuelL_(s.fuelL)}L`
+    : `+${fmtTripQty_(s.distanceKm)} km / -${fmtTripQty_(s.fuelL)} L`);
   const rowsHtml = res.recent.map((s) => `
     <div class="trip-mpg-row">
       <div class="trip-mpg-row-main">
         <div class="trip-mpg-row-ts num">${esc(shortKst_(s.ts))}</div>
-        <div class="trip-mpg-row-delta num">+${fmtTripQty_(s.distanceKm)} km / -${fmtTripQty_(s.fuelL)} L</div>
+        <div class="trip-mpg-row-delta num">${esc(segDeltaText_(s))}</div>
       </div>
       <div class="trip-mpg-row-val num">${fmtTripMpg_(s.kmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
     </div>
@@ -1920,7 +1950,7 @@ function renderTripMpgCard_() {
       <div class="metric-cell">
         <div class="m-label">최근 구간</div>
         <div class="m-val">${fmtTripMpg_(latest.kmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
-        <div class="trip-mpg-cell-sub num">${esc(shortKst_(latest.ts))} · +${fmtTripQty_(latest.distanceKm)} km / -${fmtTripQty_(latest.fuelL)} L</div>
+        <div class="trip-mpg-cell-sub num">${esc(shortKst_(latest.ts))} · ${esc(segDeltaText_(latest))}</div>
       </div>
       <div class="metric-cell">
         <div class="m-label">가중 평균 (Σkm / ΣL)</div>
@@ -1954,11 +1984,22 @@ function renderTabObd() {
       if (s.battery_v !== '' && s.battery_v !== null && s.battery_v !== undefined) meta.push(`${s.battery_v} V`);
       if (s.coolant_c !== '' && s.coolant_c !== null && s.coolant_c !== undefined) meta.push(`냉각 ${s.coolant_c}°C`);
       else if (s.max_clt_c !== '' && s.max_clt_c !== null && s.max_clt_c !== undefined) meta.push(`최고 ${s.max_clt_c}°C`);
-      // v21: 행 보조 줄에 구간거리 · 구간연비를 수온 · 전압과 함께 인라인으로 (0 이모지)
+      // v24: 실측 트립 연료(trip_fuel_l) — 정밀 구간 힌트에 이미 있으면 힌트에, 아직 구간이 있지 않으면 메타에 작게 표시 (예: 소모 4.25L)
       const rowKey = String(s.tx_id || s.scan_id || '').trim() || `__anon_${scanList.indexOf(s)}`;
-      const segHint = tripSegHintText_(tripSegHints.get(rowKey));
+      const segHintObj = tripSegHints.get(rowKey);
+      const segHint = tripSegHintText_(segHintObj);
+      const tripFuelL = scanTripFuelL_(s);
+      if (tripFuelL !== null && !(segHintObj && segHintObj.kind === 'precise')) meta.push(`소모 ${fmtTripFuelL_(tripFuelL)}L`);
+      // v21: 행 보조 줄에 구간거리 · 구간연비를 수온 · 전압과 함께 인라인으로 (0 이모지)
+      // v24: 정밀 트립 힌트(`+60 km · 소모 4.25L · 14.1 km/L`)는 길어서 힌트 자체 줄로 표시(앞에 끊긴 ` · ` 방지)
+      const hintIsBlock = Boolean(segHintObj && segHintObj.kind === 'precise');
       const metaHtml = meta.length || segHint
-        ? esc(meta.join(' · ')) + (segHint ? `${meta.length ? ' · ' : ''}<span class="obd-seg-hint num">${esc(segHint)}</span>` : '')
+        ? esc(meta.join(' · '))
+          + (segHint
+            ? (hintIsBlock
+              ? `<span class="obd-seg-hint obd-seg-hint-block num">${esc(segHint)}</span>`
+              : `${meta.length ? ' · ' : ''}<span class="obd-seg-hint num">${esc(segHint)}</span>`)
+            : '')
         : esc(s.adapter || '-');
       return `
         <div class="record-item tappable" role="button" tabindex="0" data-obd-row="${idx}" aria-label="${esc(timeTxt)} 데이터 요약 보기">
@@ -2042,6 +2083,13 @@ function detailFlag01_(v) {
 /** OBD스캔시트 행과 F11QR 복원 trip(payload)을 같은 필드 모델로 읽는다. */
 function detailFieldsFromScan_(scan) {
   const s = scan || {};
+  let rawObj = null;
+  if (s.raw_json) {
+    if (typeof s.raw_json === 'object') rawObj = s.raw_json;
+    else if (typeof s.raw_json === 'string') {
+      try { const o = JSON.parse(s.raw_json); rawObj = o && typeof o === 'object' ? o : null; } catch (_e) { rawObj = null; }
+    }
+  }
   return {
     isTrip: isTripScan_(s),
     flags: scanFlags_(s),
@@ -2051,8 +2099,9 @@ function detailFieldsFromScan_(scan) {
     txId: detailStr_(s.tx_id),
     samples: detailNum_(s.samples),
     odometer: detailNum_(s.odometer_km),
-    tripKm: detailNum_(s.trip_km),
+    tripKm: detailNum_(detailFirst_(s.trip_km, rawObj && rawObj.trip_km)),
     tripMin: detailNum_(s.trip_min),
+    tripFuelL: detailNum_(detailFirst_(s.trip_fuel_l, rawObj && rawObj.trip_fuel_l)),
     coldStart: detailFlag01_(s.cold_start),
     ambient: detailNum_(s.ambient_temp_c),
     coolant: detailNum_(s.coolant_c),
@@ -2133,6 +2182,14 @@ function detailFuel_(f) {
   return parts.length ? parts.join(' · ') : DETAIL_MISSING;
 }
 
+/** v24: 트립 연료소모(trip_fuel_l) — 있으면 L 와 정밀 연비(km/L)까지 함께 */
+function detailTripFuel_(f) {
+  if (f.tripFuelL === null || f.tripFuelL === undefined) return DETAIL_MISSING;
+  const liters = `${fmtTripFuelL_(f.tripFuelL)} L`;
+  const kmPerL = computePreciseTripKmPerL(f.tripKm, f.tripFuelL);
+  return kmPerL !== null ? `${liters} · ${kmPerL.toFixed(1)} km/L` : liters;
+}
+
 function detailDpfDist_(f) {
   const { distSince: d, avgRegen: a } = f;
   if (d === null && a === null) return DETAIL_MISSING;
@@ -2171,6 +2228,7 @@ function buildDetailKpis_(f) {
     push('냉각수', detailUnit_(f.coolant, '°C'), f.coolant !== null && f.coolant > 104 ? 'amber' : '');
     push('평균 전압', detailUnit_(f.battery, 'V'), f.battery !== null && f.battery < 12 ? 'amber' : '');
     push('최저 전압', detailUnit_(f.minBatt, 'V'), battCls(f.minBatt));
+    push('트립 연료', f.tripFuelL !== null ? `${fmtTripFuelL_(f.tripFuelL)} L` : null);
     push('DPF 수트', detailUnit_(f.soot, 'g'), f.soot !== null && f.soot >= 30 ? 'amber' : '');
     push('연료', f.fuelL !== null ? `${f.fuelL} L` : null);
     push('최고 배기온', detailUnit_(f.maxEgt, '°C'));
@@ -2224,6 +2282,7 @@ function buildDetailSections_(f) {
     detailRow_('최저 전압', detailUnit_(f.minBatt, 'V'), f.minBatt === null ? '' : (f.minBatt < 11.8 ? 'rose' : (f.minBatt < 12 ? 'amber' : ''))),
     detailRow_('배터리 SOC', detailUnit_(f.soc, '%')),
     detailRow_('연료', detailFuel_(f)),
+    ...(f.tripFuelL !== null ? [detailRow_('트립 연료소모', detailTripFuel_(f))] : []),
     detailRow_('주행가능 거리', f.rangeKm !== null ? `${formatNumber(f.rangeKm)} km` : DETAIL_MISSING)
   ];
 
@@ -2497,6 +2556,7 @@ function tripToLocalObdRow_(trip, fallbackIdx = 0) {
     timestamp: p.scanned_at || '',
     scanned_at: p.scanned_at || '',
     odometer_km: p.odometer_km ?? null,
+    trip_km: p.trip_km ?? '',
     adapter: p.adapter,
     vin: '',
     rpm: '',
@@ -2635,6 +2695,8 @@ function qrTripMetaParts_(trip) {
   if (tmin !== null) parts.push(`${tmin}분`);
   if (cons !== null) parts.push(`${cons.toFixed(1)} L/100km`);
   if (fuelL !== null) parts.push(`연료 ${fuelL}L`);
+  const tripFuelL = toNumberOrNull(t.trip_fuel_l);
+  if (tripFuelL !== null && tripFuelL >= 0.05) parts.push(`소모 ${fmtTripFuelL_(tripFuelL)}L`);
   if (egt !== null) parts.push(`EGT ${egt}°C`);
   return parts;
 }
@@ -4734,7 +4796,7 @@ async function boot() {
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=23').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=24').catch(() => {});
   }
 
   await applyLatestObdOdometer_();

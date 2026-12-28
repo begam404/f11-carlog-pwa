@@ -1353,6 +1353,8 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 
 /* v21: 최신 스캔 이력 행 — 보조 줄(수온 · 전압)에 구간거리 · 구간연비 인라인 (0 이모지) */
 .obd-seg-hint { white-space: nowrap; font-size: 11px; color: var(--text-dim); }
+/* v24: 정밀 트립(trip_fuel_l) 힌트는 길어서 자체 줄(basis 100%)로 깔끔하게 표시 */
+.obd-seg-hint-block { flex-basis: 100%; }
 
 /* v21: 기록 모달 — 주행거리 자동 프리필 힌트 (1줄, 조용히) */
 .field-auto-hint { display: block; margin-top: -3px; font-size: 10px; line-height: 1.25; color: var(--text-mute); letter-spacing: 0.01em; }

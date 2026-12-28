@@ -9,6 +9,8 @@
 > **v20 덧붙임**: 템플릿 `OBD스캔`이 **72열**(44열 + NEXT6 R4 28열)로 넓어졌습니다. `migrateObdHeaders()` 는 헤더가 72열 템플릿 접두와 일치할 때(예: 구 44열 템플릿)만 그리드 열 확장·누락 28열 보충을 하고 `OBD_SCHEMA_COLS=72` 를 기록합니다. 라이브 v2.0 28열처럼 다른 헤더는 여전히 `SCHEMA_MISMATCH` 로 거부하고 **헤더·그리드 열조차 건드리지 않습니다** — 이 경우 `append_obd` 는 헤더를 바꾸지 않고 시트의 **실제 헤더 이름으로 열을 매핑**해 안전하게 append합니다(헤더에 없는 R4 필드는 쓰지 않음). `get_health_summary` 에는 `r4Summary`(오일레벨·인젝터 편차·EGR 평균·IBS·배터리온·발전기 최대·DTC·최신 8HP 클러치)가 추가되었습니다.
 > 
 > **v20 `odometer_km` 계약**: QR v2 복원·주행요약 JSON 가져오기에서 유효한 양수 `1 .. 2,000,000` km 가 들어오면 `Math.round` 정수로 보존해 `append_obd`·시트·총 주행거리에 반영하고, 값이 없거나 `null`/0 이하/상한 초과일 때만 빈 칸(`null`)으로 둡니다. **F11QR v1(`F11:1:`)은 종전 계약 그대로 항상 `null` 고정**(100% 하위호환). `F11QR v2 (F11:2:)` 는 `ext_bitmap` **bit19** 에 `odometer_km`(uvarint, 스케일 ×1, 유효 범위 `1..2,000,000`, 예약 비트 `bit20..31`=0 이 아니면 거부)를 싣습니다. bit19=0·무효값은 복원 `null` 유지(PWA 설정 주행거리로 덮지 않음).
+>
+> **v24 덧붙임 (NEXT6 R4 FUEL)**: 템플릿 `OBD스캔`이 **73열**(44열 + NEXT6 R4 28열 + `trip_fuel_l`)로 넓어졌습니다. `F11QR v2` 의 `ext_bitmap` 은 **bit 20 = `trip_fuel_l`** 을 추가하고 예약 비트 마스크를 **`0xFFE00000` (bit 21..31)** 으로 변경했습니다. `trip_fuel_l` 은 `odometer_km`(bit19) 바로 뒤, 비트 오름차순으로 직렬화되며 `uvarint ×100`(0.01 L 단위)·유효 raw `1..20000`(0.01..200.00 L) 입니다. raw 0·bit20 미포함·v1 은 `null`(하위호환), 상한 초과는 거부합니다. `migrateObdHeaders()` 는 `OBD_SCHEMA_COLS !== '73'` 일 때 헤더 접두 일치를 확인한 뒤 부족한 `trip_fuel_l` 열만 보충해 `73` 으로 기록합니다(라이브 v2.0 28열은 종전처럼 `SCHEMA_MISMATCH` · 무변경). 라이브 Apps Script/시트는 이 버전에서 변경하지 않았습니다.
 
 ---
 
@@ -188,8 +190,8 @@ PWA·OBD 로거·HU_NBT 주행요약이 보내는 구/신 필드명을 시트 �
 ### v1 탭 3: `리콜` (9열)
 `recall_id`, `title`, `campaign_no`, `issued_date`, `status`, `completed_date`, `completed_km`, `memo`, `updated_at`
 
-### v1 탭 4: `OBD스캔` (72열 템플릿 — 44열 v1 + 28열 NEXT6 R4)
+### v1 탭 4: `OBD스캔` (73열 템플릿 — 44열 v1 + 28열 NEXT6 R4 + `trip_fuel_l`)
 `scan_id`, `tx_id`, `timestamp`, `odometer_km`, `adapter`, `vin`, `rpm`, `coolant_c`, `iat_c`, `boost_bar`, `egt_pre_dpf_c`, `battery_v`, `module_v`, `fuel_level_pct`, `accel_pct`, `egs_oil_c`, `vtg_front_nm`, `vtg_target_nm`, `engine_oil_c`, `post_ic_c`, `dpf_soot_g`, `dpf_ash_g`, `dpf_diff_bar`, `dpf_regen_active`, `dpf_dist_since_km`, `dpf_avg_regen_km`, `fuel_l`, `range_km`, `battery_soc_pct`, `ambient_temp_c`, `start_clt_c`, `warmup_to_75c_s`, `min_batt_v`, `max_clt_c`, `max_eoil_c`, `max_atf_c`, `diffp_idle_hpa`, `diffp_load_hpa`, `dpf_regen_interrupted`, `dtc_stored`, `dtc_pending`, `raw_json`, `memo`, `source`,
-`qr_version`, `inj_c1_mg`, `inj_c2_mg`, `inj_c3_mg`, `inj_c4_mg`, `inj_max_dev_mg`, `oil_level_mm`, `max_fuel_temp_c`, `rail_max_dev_bar`, `boost_max_dev_bar`, `idle_maf_kgh`, `ibs_v`, `ibs_current_a`, `batt_temp_c`, `alt_max_a`, `egr_pct`, `clutch_a_fill_mbar`, `clutch_b_fill_mbar`, `clutch_c_fill_mbar`, `clutch_d_fill_mbar`, `clutch_e_fill_mbar`, `clutch_a_fast_ms`, `clutch_b_fast_ms`, `clutch_c_fast_ms`, `clutch_d_fast_ms`, `clutch_e_fast_ms`, `vtg_oil_age`, `vtg_wear`
+`qr_version`, `inj_c1_mg`, `inj_c2_mg`, `inj_c3_mg`, `inj_c4_mg`, `inj_max_dev_mg`, `oil_level_mm`, `max_fuel_temp_c`, `rail_max_dev_bar`, `boost_max_dev_bar`, `idle_maf_kgh`, `ibs_v`, `ibs_current_a`, `batt_temp_c`, `alt_max_a`, `egr_pct`, `clutch_a_fill_mbar`, `clutch_b_fill_mbar`, `clutch_c_fill_mbar`, `clutch_d_fill_mbar`, `clutch_e_fill_mbar`, `clutch_a_fast_ms`, `clutch_b_fast_ms`, `clutch_c_fast_ms`, `clutch_d_fast_ms`, `clutch_e_fast_ms`, `vtg_oil_age`, `vtg_wear`, `trip_fuel_l`
 
-> 실제 `OBD스캔` 시트는 §1의 **28열**만 사용합니다. 위 72열은 템플릿 `Code.gs`의 `HEADERS` 정의이며 라이브 시트와 다릅니다. 라이브 28열에 `append_obd` 가 들어오면 템플릿 `Code.gs` 는 헤더를 바꾸지 않고 실제 헤더 이름으로 매핑해 씁니다.
+> 실제 `OBD스캔` 시트는 §1의 **28열**만 사용합니다. 위 73열은 템플릿 `Code.gs`의 `HEADERS` 정의이며 라이브 시트와 다릅니다. 라이브 28열에 `append_obd` 가 들어오면 템플릿 `Code.gs` 는 헤더를 바꾸지 않고 실제 헤더 이름으로 매핑해 씁니다. (`trip_fuel_l` 은 QR v2 bit20, `uvarint ×100` = 0.01 L 단위, 유효 0.01..200.00 L.)

@@ -448,6 +448,7 @@ export function findLatestTripFuelHint(obdScans, qrTrips = [], tankCapacityL = V
 
 /* -------------------------------------------------------------------------- */
 /* v21: 트립별 구간연비 — OBD스캔의 odometer_km(우선)/trip_km + fuel_l 만 사용     */
+/*   v24: trip_fuel_l(실측 트립 연료) + trip_km 이 있으면 정밀 연비 우선         */
 /*   (누적 연료 분사량 등 새 채널은 추가하지 않는다)                              */
 /* -------------------------------------------------------------------------- */
 export const TRIP_MPG_DEFAULTS = Object.freeze({
@@ -455,8 +456,24 @@ export const TRIP_MPG_DEFAULTS = Object.freeze({
   minFuelL: 2,       // 마찬가지로 소모량이 2L 미만이면 '누적 중'
   minKmPerL: 3,      // km/L < 3 → 이상치 제외
   maxKmPerL: 40,     // km/L > 40 → 이상치 제외
-  recentCount: 5
+  recentCount: 5,
+  preciseMinKm: 1,       // v24: trip_fuel_l 정밀 트립 최소 거리 (km)
+  preciseMinFuelL: 0.05  // v24: trip_fuel_l 정밀 트립 최소 연료량 (L)
 });
+
+/**
+ * v24: 정밀 트립 연비 — 유효한 trip_fuel_l(`>= 0.05 L`)과 trip_km(`>= 1 km`)이 모두 있으면
+ * `trip_km / trip_fuel_l` 을 소수 1자리로 돌려준다. 하나라도 없거나 범위 밖이면 null.
+ */
+export function computePreciseTripKmPerL(tripKm, tripFuelL, options = {}) {
+  const cfg = (options && typeof options === 'object') ? options : {};
+  const minKm = Number.isFinite(Number(cfg.preciseMinKm)) ? Number(cfg.preciseMinKm) : TRIP_MPG_DEFAULTS.preciseMinKm;
+  const minFuelL = Number.isFinite(Number(cfg.preciseMinFuelL)) ? Number(cfg.preciseMinFuelL) : TRIP_MPG_DEFAULTS.preciseMinFuelL;
+  const km = toNumberOrNull(tripKm);
+  const l = toNumberOrNull(tripFuelL);
+  if (km === null || l === null || km < minKm || l < minFuelL || !(l > 0)) return null;
+  return Math.round((km / l) * 10) / 10;
+}
 
 /** 표시용 시각 문자열 → KST 기준 정렬용 epoch ms (형식이 아니면 null) */
 function tripStampSortMs_(raw) {
@@ -483,8 +500,10 @@ function parseRawJsonObject_(raw) {
  * - 시각: scanned_at 우선, 없으면 timestamp. 시각이 없거나 해석 불가면 제외.
  * - 거리: odometer_km(양수) 우선, 없으면 trip_km(양수). trip_km 은 행 또는 raw_json 안에서 찾는다.
  * - 연료: fuel_l(양수). 없으면 raw_json 의 fuel_l 을 본다.
+ * - v24 정밀 트립: trip_fuel_l(행 또는 raw_json) >= 0.05 L 과 trip_km >= 1 km 이 모두 있으면
+ *   `precise = true` (이 행은 탱크 잔량 차분 없이 trip_km / trip_fuel_l 로 바로 계산).
  */
-function resolveTripFuelRow_(scan, fallbackIdx = 0) {
+function resolveTripFuelRow_(scan, fallbackIdx = 0, opts = {}) {
   if (!scan || typeof scan !== 'object') return null;
   const rawObj = parseRawJsonObject_(scan.raw_json);
   const tsRaw = String(
@@ -496,11 +515,23 @@ function resolveTripFuelRow_(scan, fallbackIdx = 0) {
   const sortMs = tripStampSortMs_(tsRaw);
   if (sortMs === null) return null;
 
+  let tripKm = toNumberOrNull(scan.trip_km);
+  if (tripKm === null || tripKm <= 0) tripKm = rawObj ? toNumberOrNull(rawObj.trip_km) : null;
+  if (tripKm !== null && tripKm <= 0) tripKm = null;
+  let tripFuelL = toNumberOrNull(scan.trip_fuel_l);
+  if (tripFuelL === null || tripFuelL <= 0) tripFuelL = rawObj ? toNumberOrNull(rawObj.trip_fuel_l) : null;
+  if (tripFuelL !== null && tripFuelL <= 0) tripFuelL = null;
+
+  const preciseMinKm = Number.isFinite(Number(opts.preciseMinKm)) ? Number(opts.preciseMinKm) : TRIP_MPG_DEFAULTS.preciseMinKm;
+  const preciseMinFuelL = Number.isFinite(Number(opts.preciseMinFuelL)) ? Number(opts.preciseMinFuelL) : TRIP_MPG_DEFAULTS.preciseMinFuelL;
+  const precise = tripKm !== null && tripKm >= preciseMinKm && tripFuelL !== null && tripFuelL >= preciseMinFuelL;
+
   let fuelL = toNumberOrNull(scan.fuel_l);
   if (fuelL === null || fuelL <= 0) {
     fuelL = rawObj ? toNumberOrNull(rawObj.fuel_l) : null;
   }
-  if (fuelL === null || fuelL <= 0) return null;
+  if (fuelL === null || fuelL <= 0) fuelL = null;
+  if (!precise && fuelL === null) return null;
 
   let source = null;
   let distance = null;
@@ -508,15 +539,11 @@ function resolveTripFuelRow_(scan, fallbackIdx = 0) {
   if (odo !== null && odo > 0) {
     source = 'odometer';
     distance = odo;
-  } else {
-    let tkm = toNumberOrNull(scan.trip_km);
-    if (tkm === null || tkm <= 0) tkm = rawObj ? toNumberOrNull(rawObj.trip_km) : null;
-    if (tkm !== null && tkm > 0) {
-      source = 'trip';
-      distance = tkm;
-    }
+  } else if (tripKm !== null && tripKm > 0) {
+    source = 'trip';
+    distance = tripKm;
   }
-  if (source === null) return null;
+  if (!precise && source === null) return null;
 
   const key = String(scan.tx_id || scan.scan_id || '').trim();
   return {
@@ -526,7 +553,10 @@ function resolveTripFuelRow_(scan, fallbackIdx = 0) {
     sortMs,
     fuelL,
     distanceKm: distance,
-    source
+    source,
+    precise,
+    tripKm: precise ? tripKm : null,
+    tripFuelL: precise ? tripFuelL : null
   };
 }
 
@@ -535,7 +565,10 @@ function resolveTripFuelRow_(scan, fallbackIdx = 0) {
  * OBD스캔 행들의 `odometer_km`(우선)·`trip_km` 과 `fuel_l` 만으로 시간순 구간(기준점 → 현재)을 계산한다.
  *
  * 규칙:
- *  - `curr.fuel_l > prev.fuel_l` → 주유 발생으로 보고 구간 리셋(연비 미계산, 새 기준점)
+ *  - v24: 해당 행에 유효한 `trip_fuel_l`(>= 0.05 L)과 `trip_km`(>= 1 km)이 있으면 탱크 잔량 차분 없이
+ *    `trip_km / trip_fuel_l`(소수 1자리) 정밀 실측 연비를 바로 구간으로 넣는다(짧은 시내 구간도 즉시 계산).
+ *    이 행은 새 기준점이 되고, 다음 폴백 행은 이 행의 탱크 잔량부터 차분한다.
+ *  - 폴백(기존 v21): `curr.fuel_l > prev.fuel_l` → 주유 발생으로 보고 구간 리셋(연비 미계산, 새 기준점)
  *  - 거리 소스 불일치(odometer_km ↔ trip_km) 또는 Δ거리 <= 0 → 기준점만 갱신
  *  - 짧은 구간(Δ거리 < minDistanceKm 또는 Δfuel < minFuelL) → '누적 중'으로 건너뛰고
  *    기준점(anchor)을 유지해 다음 유효 행까지 합산
@@ -552,13 +585,15 @@ export function computeTripFuelEfficiency(obdScans, options = {}) {
   const minKmPerL = Number.isFinite(Number(cfg.minKmPerL)) ? Number(cfg.minKmPerL) : TRIP_MPG_DEFAULTS.minKmPerL;
   const maxKmPerL = Number.isFinite(Number(cfg.maxKmPerL)) ? Number(cfg.maxKmPerL) : TRIP_MPG_DEFAULTS.maxKmPerL;
   const recentCount = Math.max(1, Math.round(Number(cfg.recentCount) || TRIP_MPG_DEFAULTS.recentCount));
+  const preciseMinKm = Number.isFinite(Number(cfg.preciseMinKm)) ? Number(cfg.preciseMinKm) : TRIP_MPG_DEFAULTS.preciseMinKm;
+  const preciseMinFuelL = Number.isFinite(Number(cfg.preciseMinFuelL)) ? Number(cfg.preciseMinFuelL) : TRIP_MPG_DEFAULTS.preciseMinFuelL;
 
   const list = Array.isArray(obdScans) ? obdScans : [];
   const seen = new Set();
   const rows = [];
   let invalidCount = 0;
   list.forEach((scan, i) => {
-    const r = resolveTripFuelRow_(scan, i);
+    const r = resolveTripFuelRow_(scan, i, { preciseMinKm, preciseMinFuelL });
     if (!r) { invalidCount += 1; return; }
     if (seen.has(r.key)) return; // 같은 tx_id 사본(로컬 행 ↔ outbox/시트)은 1번만
     seen.add(r.key);
@@ -571,11 +606,45 @@ export function computeTripFuelEfficiency(obdScans, options = {}) {
   let anchor = null;
   let prev = null;
   for (const row of rows) {
+    // 0) v24 정밀 트립(trip_fuel_l + trip_km): 탱크 잔량 차분 없이 이 트립 자체 연비를 바로 계산
+    if (row.precise) {
+      const kmPerL = row.tripKm / row.tripFuelL;
+      if (kmPerL < minKmPerL || kmPerL > maxKmPerL) {
+        skipped.anomaly.push({
+          key: row.key, fromKey: row.key, ts: row.ts, fromTs: row.ts,
+          dKm: row.tripKm, dFuel: row.tripFuelL, kmPerL, precise: true
+        });
+      } else {
+        segments.push({
+          fromKey: row.key,
+          toKey: row.key,
+          fromTs: row.ts,
+          toTs: row.ts,
+          ts: row.ts,
+          distanceKm: row.tripKm,
+          fuelL: row.tripFuelL,
+          kmPerL: Math.round(kmPerL * 10) / 10,
+          source: 'trip_fuel',
+          precise: true
+        });
+      }
+      anchor = row;
+      prev = row;
+      continue;
+    }
+
     if (!anchor) { anchor = row; prev = row; continue; }
 
     // 1) 주유 발생: 직전 행보다 잔량이 늘었으면 구간을 끊고 새 기준점으로
-    if (row.fuelL > prev.fuelL) {
+    if (prev.fuelL !== null && row.fuelL !== null && row.fuelL > prev.fuelL) {
       skipped.refuel.push({ key: row.key, fromKey: prev.key, ts: row.ts, fromTs: prev.ts, fuelL: row.fuelL, prevFuelL: prev.fuelL });
+      anchor = row;
+      prev = row;
+      continue;
+    }
+    // 1.5) 기준점이 정밀 트립이라 탱크 잔량이 없으면 차분 불가 → 기준점만 갱신
+    if (anchor.fuelL === null) {
+      skipped.reset.push({ key: row.key, fromKey: anchor.key, ts: row.ts, fromTs: anchor.ts, reason: 'fuel' });
       anchor = row;
       prev = row;
       continue;
@@ -649,7 +718,7 @@ export function computeTripFuelEfficiency(obdScans, options = {}) {
     },
     rowCount: rows.length,
     invalidCount,
-    thresholds: { minDistanceKm, minFuelL, minKmPerL, maxKmPerL, recentCount }
+    thresholds: { minDistanceKm, minFuelL, minKmPerL, maxKmPerL, recentCount, preciseMinKm, preciseMinFuelL }
   };
 }
 
