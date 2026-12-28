@@ -54,7 +54,7 @@ var HEADERS = {
     'alt_max_a', 'egr_pct',
     'clutch_a_fill_mbar', 'clutch_b_fill_mbar', 'clutch_c_fill_mbar', 'clutch_d_fill_mbar', 'clutch_e_fill_mbar',
     'clutch_a_fast_ms', 'clutch_b_fast_ms', 'clutch_c_fast_ms', 'clutch_d_fast_ms', 'clutch_e_fast_ms',
-    'vtg_oil_age', 'vtg_wear'
+    'vtg_oil_age', 'vtg_wear', 'trip_fuel_l'
   ]
 };
 
@@ -102,7 +102,7 @@ function setupSheets() {
 
 /**
  * Safely backfill missing OBD스캔 header columns (e.g. upgrading a 44-col template sheet
- * to this file's 72-col template with NEXT6 R4 columns) without altering any existing data rows.
+ * to this file's 73-col template with NEXT6 R4 + trip_fuel_l columns) without altering any existing data rows.
  *
  * Safety guard: every non-blank header already in row 1 must match the template column at
  * the same index. The live v2.0 sheet uses a different canonical 28-col schema
@@ -152,7 +152,7 @@ function migrateObdHeaders_() {
         ok: false,
         skipped: true,
         code: 'SCHEMA_MISMATCH',
-        error: 'OBD스캔 헤더가 72열 템플릿과 다릅니다(예: 라이브 v2.0 28열). 덮어쓰지 않고 건너뜁니다.',
+        error: 'OBD스캔 헤더가 73열 템플릿과 다릅니다(예: 라이브 v2.0 28열). 덮어쓰지 않고 건너뜁니다.',
         column: j + 1,
         found: h,
         expected: j < cols.length ? cols[j] : ''
@@ -481,7 +481,9 @@ function normalizeObdPayload_(scan) {
 }
 
 /**
- * OBD스캔 시트 스키마 확인: 72열 템플릿이면 자동 보충(migrateObdHeaders_)을 시도한다.
+ * OBD스캔 시트 스키마 확인: 73열 템플릿이면 자동 보충(migrateObdHeaders_)을 시도한다.
+ * (v24: OBD_SCHEMA_COLS 가 '73' 이 아니면 — 예: 구 72열 템플릿 — migrateObdHeaders_ 가
+ *  헤더 접두 일치를 확인한 뒤 부족한 trip_fuel_l 열만 보충하고 '73' 으로 기록한다.)
  * 라이브 v2.0 28열처럼 헤더가 다른 시트는 SCHEMA_MISMATCH 로 거부하고 헤더를 건드리지 않는다.
  */
 function ensureObdSchema_(sh) {
@@ -564,7 +566,7 @@ function handleAppendObd_(ss, rawScan) {
     return { ok: true, deduped: true, tx_id: txId };
   }
   sh.appendRow(objectToRow_(TABS.OBD, scan));
-  return { ok: true, deduped: false, scan_id: scan.scan_id, tx_id: txId, schema: 'template-72' };
+  return { ok: true, deduped: false, scan_id: scan.scan_id, tx_id: txId, schema: 'template-73' };
 }
 
 function handleBulkImport_(ss, payload) {

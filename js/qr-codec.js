@@ -1,7 +1,8 @@
 /**
  * F11QR v1/v2 — iDrive QR 주행요약 codec (zero-dependency ES module, runs in browser & Node.js)
- *   v1 (`F11:1:`) 100% 하위호환. v2 (`F11:2:`, NEXT6 R4)는 레코드 끝에 ext_bitmap u32 LE(bit0..19) + 확장 필드,
- *   bit19 = odometer_km (uvarint ×1 km, 유효 1..2,000,000 km — 2026-12-28 와이어 계약).
+ *   v1 (`F11:1:`) 100% 하위호환. v2 (`F11:2:`, NEXT6 R4)는 레코드 끝에 ext_bitmap u32 LE(bit0..20) + 확장 필드,
+ *   bit19 = odometer_km (uvarint ×1 km, 유효 1..2,000,000 km — 2026-12-28 와이어 계약),
+ *   bit20 = trip_fuel_l (uvarint ×100 L, 유효 raw 1..20000 = 0.01..200.00 L — v24 NEXT6 R4 FUEL 계약).
  *
  * 와이어 규격 (현무 님 확정 설계서 #87024 — 바이트 단위 고정)
  * ---------------------------------------------------------------------------
@@ -104,7 +105,7 @@ export const F11QR_STATUS = Object.freeze({
   FAILED: 'FAILED'
 });
 
-/** OBD스캔 72열 템플릿(gas/Code.gs HEADERS['OBD스캔'])과 동일한 컬럼 순서 — 44열 v1 + 28열 NEXT6 R4 (v20) */
+/** OBD스캔 73열 템플릿(gas/Code.gs HEADERS['OBD스캔'])과 동일한 컬럼 순서 — 44열 v1 + 28열 NEXT6 R4 (v20) + trip_fuel_l (v24) */
 export const OBD_COLUMNS = [
   'scan_id', 'tx_id', 'timestamp', 'odometer_km', 'adapter', 'vin',
   'rpm', 'coolant_c', 'iat_c', 'boost_bar', 'egt_pre_dpf_c', 'battery_v',
@@ -121,7 +122,7 @@ export const OBD_COLUMNS = [
   'alt_max_a', 'egr_pct',
   'clutch_a_fill_mbar', 'clutch_b_fill_mbar', 'clutch_c_fill_mbar', 'clutch_d_fill_mbar', 'clutch_e_fill_mbar',
   'clutch_a_fast_ms', 'clutch_b_fast_ms', 'clutch_c_fast_ms', 'clutch_d_fast_ms', 'clutch_e_fast_ms',
-  'vtg_oil_age', 'vtg_wear'
+  'vtg_oil_age', 'vtg_wear', 'trip_fuel_l'
 ];
 
 export function isF11QrText(text) {
@@ -197,16 +198,22 @@ const FIELD_SPECS = Object.freeze([
 const SCANNED_BIT = 25;
 
 /* -------------------------------------------------------------------------- */
-/* F11QR v2 — NEXT6 R4 확장 필드 (ext_bitmap u32 LE, bit0..19 / bit20..31 = 0)   */
+/* F11QR v2 — NEXT6 R4 확장 필드 (ext_bitmap u32 LE, bit0..20 / bit21..31 = 0)   */
 /*   비트 오름차순 직렬화: 0..14 스칼라 → 15 DTC 블록 → 16 8HP 클러치 블록 →      */
-/*   17 vtg_oil_age → 18 vtg_wear → 19 odometer_km                              */
+/*   17 vtg_oil_age → 18 vtg_wear → 19 odometer_km → 20 trip_fuel_l              */
 /*   bit19 odometer_km (v20 계약): 양수(>0)만 유효, 0·결측은 null                */
+/*   bit20 trip_fuel_l (v24 계약): uvarint ×100(0.01 L), 유효 raw 1..20000       */
+/*   (0.01..200.00 L), raw 0·결측은 null, 범위 밖은 거부                          */
 /* -------------------------------------------------------------------------- */
-export const F11QR_EXT_RESERVED_MASK = 0xFFF00000; // bits 20..31
+export const F11QR_EXT_RESERVED_MASK = 0xFFE00000; // bits 21..31
 export const F11QR_EXT_DTC_BIT = 15;
 export const F11QR_EXT_CLUTCH_BIT = 16;
 export const F11QR_EXT_ODOMETER_BIT = 19;
+export const F11QR_EXT_TRIP_FUEL_BIT = 20;
 export const F11QR_MAX_ODOMETER_KM = 2000000;
+export const F11QR_MAX_TRIP_FUEL_L = 200;
+export const F11QR_TRIP_FUEL_SCALE = 100; // uvarint ×100 → 0.01 L 단위
+export const F11QR_MAX_TRIP_FUEL_RAW = F11QR_MAX_TRIP_FUEL_L * F11QR_TRIP_FUEL_SCALE; // 20000
 export const F11QR_EXT_FIELD_SPECS = Object.freeze([
   { bit: 0, key: 'inj_c1_mg', scale: 100, signed: true, range: [-20, 20] },
   { bit: 1, key: 'inj_c2_mg', scale: 100, signed: true, range: [-20, 20] },
@@ -225,7 +232,8 @@ export const F11QR_EXT_FIELD_SPECS = Object.freeze([
   { bit: 14, key: 'egr_pct', scale: 10, signed: false, range: [0, 100] },
   { bit: 17, key: 'vtg_oil_age', scale: 1, signed: false, range: [0, 1000000000] },
   { bit: 18, key: 'vtg_wear', scale: 1, signed: false, range: [0, 1000000000] },
-  { bit: 19, key: 'odometer_km', scale: 1, signed: false, range: [0, F11QR_MAX_ODOMETER_KM] }
+  { bit: 19, key: 'odometer_km', scale: 1, signed: false, range: [0, F11QR_MAX_ODOMETER_KM] },
+  { bit: 20, key: 'trip_fuel_l', scale: F11QR_TRIP_FUEL_SCALE, signed: false, range: [0, F11QR_MAX_TRIP_FUEL_L] }
 ]);
 const EXT_SPEC_BY_BIT = new Map(F11QR_EXT_FIELD_SPECS.map((s) => [s.bit, s]));
 const CLUTCH_LETTERS = ['a', 'b', 'c', 'd', 'e'];
@@ -250,7 +258,8 @@ function emptyR4Ext() {
     clutch_fill_mbar: null,
     clutch_fast_ms: null,
     vtg_oil_age: null,
-    vtg_wear: null
+    vtg_wear: null,
+    trip_fuel_l: null
   };
 }
 
@@ -352,7 +361,7 @@ function encodeClutchBlock(trip) {
 function encodeR4Ext(trip) {
   const body = new ByteWriter();
   let bitmap = 0;
-  for (let bit = 0; bit <= F11QR_EXT_ODOMETER_BIT; bit++) {
+  for (let bit = 0; bit <= F11QR_EXT_TRIP_FUEL_BIT; bit++) {
     if (bit === F11QR_EXT_DTC_BIT) {
       const dtc = encodeDtcBlock(trip.dtc_codes);
       if (dtc) { bitmap = (bitmap | (1 << bit)) >>> 0; body.raw(dtc); }
@@ -378,6 +387,21 @@ function encodeR4Ext(trip) {
       }
       bitmap = (bitmap | (1 << bit)) >>> 0;
       body.uvarint(km);
+      continue;
+    }
+    if (bit === F11QR_EXT_TRIP_FUEL_BIT) {
+      // v24 계약: 유효 raw 1..20000 (0.01..200.00 L). 결측/0 이하는 bit20=0, 상한 초과는 인코더 오류로 거부
+      const rawFuel = trip.trip_fuel_l;
+      const liters = normalizeTripFuelL(rawFuel);
+      if (liters === null) {
+        const n = typeof rawFuel === 'number' ? rawFuel : (typeof rawFuel === 'string' && rawFuel.trim() !== '' ? Number(rawFuel) : NaN);
+        if (Number.isFinite(n) && n > F11QR_MAX_TRIP_FUEL_L) {
+          throw qrErr('OUT_OF_RANGE', `trip_fuel_l 범위 초과(최대 ${F11QR_MAX_TRIP_FUEL_L} L): ${n}`);
+        }
+        continue;
+      }
+      bitmap = (bitmap | (1 << bit)) >>> 0;
+      body.uvarint(Math.round(liters * F11QR_TRIP_FUEL_SCALE));
       continue;
     }
     const v = readFiniteNumber(trip[spec.key], spec.key);
@@ -988,10 +1012,10 @@ function decodeTripRecord(reader, version = F11QR_VERSION) {
   if (version === F11QR_VERSION_V2) {
     const extBitmap = reader.u32le();
     if (extBitmap & F11QR_EXT_RESERVED_MASK) {
-      throw qrErr('RESERVED_EXT_BITMAP', `ext_bitmap bit20..31 비-0: 0x${extBitmap.toString(16)}`);
+      throw qrErr('RESERVED_EXT_BITMAP', `ext_bitmap bit21..31 비-0: 0x${extBitmap.toString(16)}`);
     }
     ext = emptyR4Ext();
-    for (let bit = 0; bit <= F11QR_EXT_ODOMETER_BIT; bit++) {
+    for (let bit = 0; bit <= F11QR_EXT_TRIP_FUEL_BIT; bit++) {
       if (((extBitmap >>> bit) & 1) === 0) continue;
       if (bit === F11QR_EXT_DTC_BIT) {
         dtcCodes = readDtcBlock(reader);
@@ -1010,6 +1034,10 @@ function decodeTripRecord(reader, version = F11QR_VERSION) {
       if (bit === F11QR_EXT_ODOMETER_BIT) {
         if (v < 0 || v > F11QR_MAX_ODOMETER_KM) throw qrErr('OUT_OF_RANGE', `odometer_km: ${v} 범위 밖`);
         odometerKm = v > 0 ? Math.round(v) : null;
+      } else if (bit === F11QR_EXT_TRIP_FUEL_BIT) {
+        // v24 계약: raw 1..20000 (0.01..200.00 L), raw 0·미포함은 null, 범위 밖은 거부
+        if (v < 0 || v > F11QR_MAX_TRIP_FUEL_L) throw qrErr('OUT_OF_RANGE', `trip_fuel_l: ${v} 범위 밖`);
+        ext.trip_fuel_l = v > 0 ? v : null;
       } else {
         assertRange(v, spec.range, spec.key);
         ext[spec.key] = v;
@@ -1045,6 +1073,7 @@ export function buildDecodedTrip({ txId, scannedAt, samples, tripKm, tripMin, co
   const fuelPct = f.fuel_l === null ? null : Math.round(clamp((f.fuel_l / F11QR_FUEL_TANK_L) * 100, 0, 100) * 10) / 10;
   const avgBattV = hasBattCnt === 1 ? (f.battery_v === null ? null : f.battery_v) : null;
   const boostBar = f.max_boost_bar !== null ? f.max_boost_bar : (f.last_boost_bar !== null ? f.last_boost_bar : null);
+  const tripFuelL = ext && ext.trip_fuel_l !== null && ext.trip_fuel_l !== undefined ? ext.trip_fuel_l : null;
   const rawJson = JSON.stringify({
     samples,
     trip_km: tripKm,
@@ -1054,7 +1083,8 @@ export function buildDecodedTrip({ txId, scannedAt, samples, tripKm, tripMin, co
     dpf_ash_g: f.dpf_ash_g,
     dpf_since_km: f.dpf_dist_since_km,
     dpf_avg_km: f.dpf_avg_regen_km,
-    max_egt_c: f.max_egt_c
+    max_egt_c: f.max_egt_c,
+    ...(tripFuelL !== null ? { trip_fuel_l: tripFuelL } : {})
   });
   const ashTxt = f.dpf_ash_g === null ? '-' : f.dpf_ash_g.toFixed(1);
   const sinceTxt = f.dpf_dist_since_km === null ? '-' : String(f.dpf_dist_since_km);
@@ -1472,12 +1502,28 @@ export function normalizeOdometerKm(value) {
   return (rounded >= 1 && rounded <= F11QR_MAX_ODOMETER_KM) ? rounded : null;
 }
 
+/**
+ * v24 `trip_fuel_l` 계약 — uvarint ×100 (0.01 L 단위), 유효 raw 1..20000 (0.01..200.00 L).
+ * 결측/0 이하/비숫자/상한 초과는 null. (상한 초과 인코딩 거부는 encodeR4Ext 가 OUT_OF_RANGE 로 처리)
+ */
+export function normalizeTripFuelL(value) {
+  if (value === null || value === undefined || value === '') return null;
+  let n;
+  if (typeof value === 'number') n = value;
+  else if (typeof value === 'string' && /^\s*-?(?:0|[1-9]\d*)(?:\.\d+)?\s*$/.test(value)) n = Number(value);
+  else return null;
+  if (!Number.isFinite(n) || n <= 0 || n > F11QR_MAX_TRIP_FUEL_L) return null;
+  const raw = Math.round(n * F11QR_TRIP_FUEL_SCALE);
+  if (raw < 1 || raw > F11QR_MAX_TRIP_FUEL_RAW) return null;
+  return raw / F11QR_TRIP_FUEL_SCALE;
+}
+
 function valOrEmpty(v) {
   return (v === null || v === undefined || v === '') ? '' : v;
 }
 
 /**
- * F11QR v2 / NEXT6 R4 확장 필드 및 8HP 클러치 배열을 OBD스캔 72열 컬럼으로 펼친다.
+ * F11QR v2 / NEXT6 R4 확장 필드·8HP 클러치 배열·trip_fuel_l 을 OBD스캔 73열 컬럼으로 펼친다.
  * (평면 JSON 키 `clutch_a_fill_mbar`… 도 그대로 허용, 배열이 있으면 누락 칸만 채운다)
  */
 export function r4ExtToObdCols(t) {
@@ -1514,6 +1560,7 @@ export function r4ExtToObdCols(t) {
   }
   out.vtg_oil_age = valOrEmpty(src.vtg_oil_age);
   out.vtg_wear = valOrEmpty(src.vtg_wear);
+  out.trip_fuel_l = valOrEmpty(src.trip_fuel_l);
   return out;
 }
 
@@ -1524,7 +1571,7 @@ export function r4ExtToObdCols(t) {
  * - `scanned_at`: "" 결측 그대로 보존, **`timestamp` 별칭은 절대 채우지 않는다** (라이브 v3 가 빈 scanned_at 을 timestamp 로 채우는 것 방지)
  * - `dpf_regen_interrupted` 등 플래그: 결측(null)은 null 유지, 0/1 은 그대로 (false 강제 변환 금지)
  * - `dpf_soot`/`dpf_soot_g`, `boost_bar`, `egt_pre_dpf_c` 등 28열·44열 별칭 동시 충족
- * - NEXT6 R4 확장 필드 28열(qr_version·inj_*·clutch_*·vtg_* …) 포함 — v1 trip 은 빈 값('')
+ * - NEXT6 R4 확장 29열(qr_version·inj_*·clutch_*·vtg_*·trip_fuel_l) 포함 — v1 trip 은 빈 값('')
  */
 export function buildObdPayloadFromTrip(trip) {
   if (!trip || typeof trip !== 'object') throw qrErr('BAD_TRIP', 'trip 객체가 아닙니다');

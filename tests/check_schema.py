@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify gas/Code.gs HEADERS['OBD스캔'] matches js/qr-codec.js OBD_COLUMNS identically (72 cols, v20)."""
+"""Verify gas/Code.gs HEADERS['OBD스캔'] matches js/qr-codec.js OBD_COLUMNS identically (73 cols, v24)."""
 
 import re
 import sys
@@ -28,8 +28,11 @@ def main() -> int:
     gas_cols = extract_strings(m_gas.group(1))
     qr_cols = extract_strings(m_qr.group(1))
 
-    if len(gas_cols) != 72 or len(qr_cols) != 72:
-        print(f"FAIL: expected 72 columns, got gas={len(gas_cols)}, qr={len(qr_cols)}")
+    if len(gas_cols) != 73 or len(qr_cols) != 73:
+        print(f"FAIL: expected 73 columns, got gas={len(gas_cols)}, qr={len(qr_cols)}")
+        return 1
+    if gas_cols[-1] != "trip_fuel_l" or qr_cols[-1] != "trip_fuel_l" or qr_cols[-2] != "vtg_wear":
+        print(f"FAIL: trip_fuel_l must follow vtg_wear (tail gas={gas_cols[-2:]}, qr={qr_cols[-2:]})")
         return 1
     if gas_cols != qr_cols:
         print("FAIL: column mismatch between gas/Code.gs and js/qr-codec.js")

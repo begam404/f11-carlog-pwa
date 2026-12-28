@@ -421,9 +421,10 @@ function makeMockSheet(headerRow, rows = []) {
   };
 }
 
-test('D1. gas/Code.gs v20 — vm 로드 + 신규 심볼 존재 (migrateObdHeaders / get_health_summary) · 72열 템플릿', () => {
+test('D1. gas/Code.gs v24 — vm 로드 + 신규 심볼 존재 (migrateObdHeaders / get_health_summary) · 73열 템플릿', () => {
   const gas = loadGas();
-  assert.equal(gas.HEADERS['OBD스캔'].length, 72);
+  assert.equal(gas.HEADERS['OBD스캔'].length, 73);
+  assert.equal(gas.HEADERS['OBD스캔'][72], 'trip_fuel_l');
   assert.equal(typeof gas.migrateObdHeaders, 'function');
   assert.equal(typeof gas.migrateObdHeaders_, 'function');
   assert.equal(typeof gas.buildHealthSummary_, 'function');
@@ -463,24 +464,24 @@ test('D2. migrateObdHeaders — 라이브 v2.0 28열 헤더는 거부(SCHEMA_MIS
   assert.equal(obd.st.rows.length, 1);
 });
 
-test('D3. migrateObdHeaders — 구 44열 템플릿 시트는 기존 헤더·데이터 보존 + 누락 28열만 보충(72열)', () => {
+test('D3. migrateObdHeaders — 구 44열 템플릿 시트는 기존 헤더·데이터 보존 + 누락 29열만 보충(73열)', () => {
   const gas0 = loadGas();
-  const TEMPLATE_72 = gas0.HEADERS['OBD스캔'];
-  const OLD_44 = TEMPLATE_72.slice(0, 44);
+  const TEMPLATE_73 = gas0.HEADERS['OBD스캔'];
+  const OLD_44 = TEMPLATE_73.slice(0, 44);
   const obd = makeMockSheet(OLD_44, [['obd_1', 'tx_1', '2026-12-01 09:00', 100000, 'Vgate']]);
   const ss = { getSheetByName: (name) => (name === 'OBD스캔' ? obd : null) };
   const gas = loadGas({ SpreadsheetApp: { getActiveSpreadsheet: () => ss } });
   const res = gas.migrateObdHeaders();
   assert.equal(res.ok, true);
-  assert.equal(res.added, 28);
-  assert.equal(res.totalCols, 72);
-  assert.equal(obd.st.headers.length, 72);
-  assert.deepEqual([...obd.st.headers], [...TEMPLATE_72]);
+  assert.equal(res.added, 29);
+  assert.equal(res.totalCols, 73);
+  assert.equal(obd.st.headers.length, 73);
+  assert.deepEqual([...obd.st.headers], [...TEMPLATE_73]);
   assert.deepEqual(obd.st.rows, [['obd_1', 'tx_1', '2026-12-01 09:00', 100000, 'Vgate']], '기존 데이터 행은 그대로');
   assert.equal(obd.st.frozen, true);
   assert.equal(obd.st.styled, true);
-  assert.equal(gas.__props().OBD_SCHEMA_COLS, '72');
-  // 이미 72열이면 added 0
+  assert.equal(gas.__props().OBD_SCHEMA_COLS, '73');
+  // 이미 73열이면 added 0
   const res2 = gas.migrateObdHeaders();
   assert.equal(res2.ok, true);
   assert.equal(res2.added, 0);
@@ -593,7 +594,7 @@ test('D5. doPost get_health_summary — 토큰 검증 후 잠금 없이 요약 �
 });
 
 /* -------------------------------------------------------------------------- */
-/* D6~D8 (v20) — 72열 R4 템플릿 · SCHEMA_MISMATCH 안전 보존 · r4Summary          */
+/* D6~D8 (v20/v24) — 73열 R4 템플릿 · SCHEMA_MISMATCH 안전 보존 · r4Summary      */
 /* -------------------------------------------------------------------------- */
 const LIVE_28 = [
   'tx_id', 'scanned_at', 'source', 'odometer_km', 'battery_v', 'coolant_c', 'oil_c', 'intake_c', 'fuel_pct', 'boost_bar',
@@ -614,7 +615,7 @@ function v2ScanPayload(overrides = {}) {
     oil_level_mm: 64.2, max_fuel_temp_c: 46, rail_max_dev_bar: 18, boost_max_dev_bar: 0.14, idle_maf_kgh: 38.6,
     ibs_v: 14.28, ibs_current_a: 12.4, batt_temp_c: 18, alt_max_a: 94, egr_pct: 28.4,
     clutch_fill_mbar: [120, 95, 140, 80, 110], clutch_fast_ms: [24, 18, 32, 16, 22],
-    vtg_oil_age: 48200, vtg_wear: 315,
+    vtg_oil_age: 48200, vtg_wear: 315, trip_fuel_l: 4.25,
     ...overrides
   };
 }
@@ -660,10 +661,10 @@ test('D6. handleAppendObd_ — 라이브 v2.0 28열 시트는 헤더 무변경(S
   assert.equal(objs[0].odometer_km, 179550);
 });
 
-test('D7. handleAppendObd_ — 44열 템플릿 시트는 72열 자동 보충 후 R4 컬럼 포함 행 추가', () => {
+test('D7. handleAppendObd_ — 44열 템플릿 시트는 73열 자동 보충 후 R4·trip_fuel_l 컬럼 포함 행 추가', () => {
   const gas0 = loadGas();
-  const TEMPLATE_72 = gas0.HEADERS['OBD스캔'];
-  const OLD_44 = TEMPLATE_72.slice(0, 44);
+  const TEMPLATE_73 = gas0.HEADERS['OBD스캔'];
+  const OLD_44 = TEMPLATE_73.slice(0, 44);
   const oldRow = new Array(44).fill('');
   oldRow[0] = 'obd_old'; oldRow[1] = 'tx_old'; oldRow[2] = '2026-12-01 09:00'; oldRow[3] = 100000;
   const obd = makeMockSheet(OLD_44, [oldRow]);
@@ -673,15 +674,15 @@ test('D7. handleAppendObd_ — 44열 템플릿 시트는 72열 자동 보충 후
   const res = gas.handleAppendObd_(ss, payload);
   assert.equal(res.ok, true);
   assert.equal(res.deduped, false);
-  assert.equal(res.schema, 'template-72');
-  assert.equal(obd.st.headers.length, 72);
-  assert.deepEqual([...obd.st.headers], [...TEMPLATE_72]);
-  assert.equal(gas.__props().OBD_SCHEMA_COLS, '72');
+  assert.equal(res.schema, 'template-73');
+  assert.equal(obd.st.headers.length, 73);
+  assert.deepEqual([...obd.st.headers], [...TEMPLATE_73]);
+  assert.equal(gas.__props().OBD_SCHEMA_COLS, '73');
   assert.equal(obd.st.rows.length, 2);
   assert.deepEqual(obd.st.rows[0], oldRow, '기존 데이터 행 보존');
   const newRow = obd.st.rows[1];
-  assert.equal(newRow.length, 72);
-  const col = (name) => TEMPLATE_72.indexOf(name);
+  assert.equal(newRow.length, 73);
+  const col = (name) => TEMPLATE_73.indexOf(name);
   assert.equal(newRow[col('tx_id')], payload.tx_id);
   assert.equal(newRow[col('odometer_km')], 179550);
   assert.equal(newRow[col('adapter')], 'HU_NBT F11QR v2');
@@ -694,6 +695,7 @@ test('D7. handleAppendObd_ — 44열 템플릿 시트는 72열 자동 보충 후
   assert.equal(newRow[col('clutch_e_fast_ms')], 22);
   assert.equal(newRow[col('vtg_oil_age')], 48200);
   assert.equal(newRow[col('vtg_wear')], 315);
+  assert.equal(newRow[col('trip_fuel_l')], 4.25);
   // 같은 tx_id 재전송 dedupe
   const res2 = gas.handleAppendObd_(ss, payload);
   assert.equal(res2.deduped, true);

@@ -520,9 +520,9 @@ const LIVE_28_COLUMNS = [
   'diffp_load_hpa', 'dpf_regen_interrupted'
 ];
 
-test('D1. gas/Code.gs 72열 HEADERS 전 필드가 QR 복원 trip 의미와 일치 (normalizeObdPayload_ 경유)', () => {
+test('D1. gas/Code.gs 73열 HEADERS 전 필드가 QR 복원 trip 의미와 일치 (normalizeObdPayload_ 경유)', () => {
   const gas = loadGasCode();
-  assert.equal(gas.HEADERS['OBD스캔'].length, 72);
+  assert.equal(gas.HEADERS['OBD스캔'].length, 73);
   for (const v of [V1, V2]) {
     const trip = q.decodeF11QrPage(v.qr_text).trips[0];
     const payload = q.buildObdPayloadFromTrip(trip);
@@ -575,13 +575,13 @@ test('D1. gas/Code.gs 72열 HEADERS 전 필드가 QR 복원 trip 의미와 일�
       source: 'nbt_most2_trip',
       qr_version: 1
     };
-    // NEXT6 R4 확장 27열 — v1 trip 은 모두 빈 값('')
+    // NEXT6 R4 확장 28열 + trip_fuel_l — v1 trip·bit20 없는 v2 trip 은 모두 빈 값('')
     for (const col of [
       'inj_c1_mg', 'inj_c2_mg', 'inj_c3_mg', 'inj_c4_mg', 'inj_max_dev_mg', 'oil_level_mm', 'max_fuel_temp_c',
       'rail_max_dev_bar', 'boost_max_dev_bar', 'idle_maf_kgh', 'ibs_v', 'ibs_current_a', 'batt_temp_c', 'alt_max_a', 'egr_pct',
       'clutch_a_fill_mbar', 'clutch_b_fill_mbar', 'clutch_c_fill_mbar', 'clutch_d_fill_mbar', 'clutch_e_fill_mbar',
       'clutch_a_fast_ms', 'clutch_b_fast_ms', 'clutch_c_fast_ms', 'clutch_d_fast_ms', 'clutch_e_fast_ms',
-      'vtg_oil_age', 'vtg_wear'
+      'vtg_oil_age', 'vtg_wear', 'trip_fuel_l'
     ]) expectedByColumn[col] = '';
 
     for (const col of gas.HEADERS['OBD스캔']) {
@@ -598,9 +598,9 @@ test('D1. gas/Code.gs 72열 HEADERS 전 필드가 QR 복원 trip 의미와 일�
     } else {
       assert.equal(norm.timestamp, trip.scanned_at);
     }
-    // 72열 objectToRow_ 형태 (null → '') 변환도 확인
+    // 73열 objectToRow_ 형태 (null → '') 변환도 확인
     const row = gas.HEADERS['OBD스캔'].map((c) => (norm[c] === null || norm[c] === undefined ? '' : norm[c]));
-    assert.equal(row.length, 72);
+    assert.equal(row.length, 73);
   }
 });
 
@@ -2072,7 +2072,7 @@ test('N4. F11QR v2 거부 — 접두/버전 불일치 · 예약 ext_bitmap(bit20
     ...extBytes
   ]);
   const decRaw = (payload) => q.decodeF11QrPage(q.buildF11QrFrameRaw({ version: 2, payload }));
-  throwsCode(() => decRaw(recBase(1 << 20)), 'RESERVED_EXT_BITMAP');
+  throwsCode(() => decRaw(recBase(1 << 21)), 'RESERVED_EXT_BITMAP');
   throwsCode(() => decRaw(recBase(1 << 31)), 'RESERVED_EXT_BITMAP');
   throwsCode(() => decRaw(recBase(1 << 15, [0])), 'BAD_FIELD'); // DTC 0개
   throwsCode(() => decRaw(recBase(1 << 16, [...q.encodeUvarint(20001), 0, 0, 0, 0, 0, 0, 0, 0, 0])), 'OUT_OF_RANGE'); // fill 상한 초과
@@ -2177,10 +2177,10 @@ test('N7. enqueueMany — created_at 1ms 순차 FIFO · 오프라인 보존 · �
   }
 });
 
-test('N8. OBD_COLUMNS(72) == gas HEADERS["OBD스캔"] · v2 trip 72열 payload 매칭', () => {
+test('N8. OBD_COLUMNS(73) == gas HEADERS["OBD스캔"] · v2 trip 73열 payload 매칭', () => {
   const gas = loadGasCode();
   assert.deepEqual([...gas.HEADERS['OBD스캔']], [...q.OBD_COLUMNS]);
-  assert.equal(q.OBD_COLUMNS.length, 72);
+  assert.equal(q.OBD_COLUMNS.length, 73);
   const trip = mkR4Trip();
   const page = q.decodeF11QrPage(q.buildF11QrText(q.encodeF11QrPage([trip], { version: 2 }), 2));
   const payload = q.buildObdPayloadFromTrip(page.trips[0]);
@@ -2196,6 +2196,6 @@ test('N8. OBD_COLUMNS(72) == gas HEADERS["OBD스캔"] · v2 trip 72열 payload �
   assert.equal(norm.vtg_wear, 315);
   assert.equal(norm.dtc_stored, '12-4A2B00-2F,18-5C1102-08');
   assert.equal(norm.adapter, 'HU_NBT F11QR v2');
-  // NEXT6 R4 확장 28열(qr_version~vtg_wear)은 normalize 결과에 키가 모두 존재
+  // NEXT6 R4 확장 28열 + trip_fuel_l(qr_version~trip_fuel_l)은 normalize 결과에 키가 모두 존재
   for (const col of q.OBD_COLUMNS.slice(44)) assert.ok(col in norm, `normalize 결과에 ${col} 누락`);
 });
