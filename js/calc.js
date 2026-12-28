@@ -382,7 +382,10 @@ export function previewFuelEntry(draft, records, tankCapacityL = VEHICLE_DEFAULT
  * - `obdScans`(로컬 QR 행·시트 동기화 행)과 `qrTrips`(IndexedDB 회수함 payload) 양쪽을 본다.
  * - source 가 `nbt_most2_trip` 인 주행요약만 사용한다(BLE 스캔 잔량 등은 제외).
  * - 같은 tx_id 는 한 번만 세고, scanned_at/timestamp(없으면 received_at) 최신순으로 고른다.
- * - pct 는 fuel_pct → fuel_level_pct 순, 둘 다 없고 fuel_l 만 있으면 탱크 용량 대비 % 로 환산.
+ * - v23: pct 는 유효한 fuel_l(0 이상 유한수)이 있으면 설정 탱크(`tankCapacityL`, 기본 67L) 대비
+ *   `clamp(0, 100, fuel_l / tankCapacityL * 100)` 을 우선한다. QR `fuel_pct` 는 공용 계약상 70L 기준이라
+ *   67L 설정과 섞이면 모순(예: 67L → 95.7%)이 생기기 때문이다.
+ * - fuel_l 이 없을 때만 예전처럼 fuel_pct → fuel_level_pct 로 폴백한다(공용 QR 계약·서버 payload 무변경).
  * - 사용자 입력(`fAfterPct` 등)을 자동으로 덮어쓰지 않는다 — 제안 표시용 값만 돌려준다.
  */
 export function findLatestTripFuelHint(obdScans, qrTrips = [], tankCapacityL = VEHICLE_DEFAULTS.tankCapacityL) {
@@ -395,7 +398,8 @@ export function findLatestTripFuelHint(obdScans, qrTrips = [], tankCapacityL = V
     if (!src || typeof src !== 'object') return;
     const source = String(src.source || '').trim();
     if (source && source !== 'nbt_most2_trip') return;
-    const fuelL = toNumberOrNull(src.fuel_l);
+    const fuelLRaw = toNumberOrNull(src.fuel_l);
+    const fuelL = fuelLRaw !== null && fuelLRaw >= 0 ? fuelLRaw : null; // 음수·비유한수는 없는 값으로 본다
     const pct = toNumberOrNull(src.fuel_pct) ?? toNumberOrNull(src.fuel_level_pct);
     if (fuelL === null && pct === null) return;
     const txId = String(src.tx_id || fallbackTx || '').trim();
@@ -422,9 +426,11 @@ export function findLatestTripFuelHint(obdScans, qrTrips = [], tankCapacityL = V
   cands.sort((a, b) => b.stamp.localeCompare(a.stamp) || b.txId.localeCompare(a.txId));
   const top = cands[0];
 
-  const pct = top.pctRaw !== null
-    ? Math.max(0, Math.min(100, top.pctRaw))
-    : (top.fuelL !== null ? Math.min(100, Math.max(0, Math.round((top.fuelL / tank) * 1000) / 10)) : null);
+  // v23: 유효한 fuel_l 이 있으면 설정 탱크 기준으로 우선 계산(0~100 clamp·소수 1자리).
+  //      fuel_l 이 없을 때만 QR/스캔의 fuel_pct(70L 기준일 수 있음)로 폴백한다.
+  const pct = top.fuelL !== null
+    ? Math.min(100, Math.max(0, Math.round((top.fuelL / tank) * 1000) / 10))
+    : (top.pctRaw !== null ? Math.max(0, Math.min(100, top.pctRaw)) : null);
   const litersToFull = top.fuelL !== null
     ? Math.max(0, Math.round((tank - top.fuelL) * 10) / 10)
     : (pct !== null ? Math.max(0, Math.round(((100 - pct) / 100) * tank * 10) / 10) : null);
