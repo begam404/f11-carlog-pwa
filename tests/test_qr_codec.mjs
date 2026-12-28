@@ -35,12 +35,13 @@ import {
   getQrTrip,
   updateQrTripStatus
 } from '../js/storage.js';
-import { callGas, flushOutbox, retryOutboxItem, enqueueAction } from '../js/api.js';
+import { callGas, flushOutbox, retryOutboxItem, enqueueAction, enqueueMany, mergeOutboxIntoSnapshot } from '../js/api.js';
 import { registerVerifyCases } from './verify_cases.js';
-import { formatKstTimestamp_ } from '../js/calc.js';
+import { formatKstTimestamp_, detectMaxOdometer } from '../js/calc.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const vectorsDoc = JSON.parse(fs.readFileSync(path.join(__dirname, 'qr_vectors.json'), 'utf8'));
+const v2Vectors = JSON.parse(fs.readFileSync(path.join(__dirname, 'f11qr_v2_vectors.json'), 'utf8'));
 const V1 = vectorsDoc.vectors[0];
 const V2 = vectorsDoc.vectors[1];
 
@@ -516,9 +517,9 @@ const LIVE_28_COLUMNS = [
   'diffp_load_hpa', 'dpf_regen_interrupted'
 ];
 
-test('D1. gas/Code.gs 44열 HEADERS 전 필드가 QR 복원 trip 의미와 일치 (normalizeObdPayload_ 경유)', () => {
+test('D1. gas/Code.gs 72열 HEADERS 전 필드가 QR 복원 trip 의미와 일치 (normalizeObdPayload_ 경유)', () => {
   const gas = loadGasCode();
-  assert.equal(gas.HEADERS['OBD스캔'].length, 44);
+  assert.equal(gas.HEADERS['OBD스캔'].length, 72);
   for (const v of [V1, V2]) {
     const trip = q.decodeF11QrPage(v.qr_text).trips[0];
     const payload = q.buildObdPayloadFromTrip(trip);
@@ -568,8 +569,17 @@ test('D1. gas/Code.gs 44열 HEADERS 전 필드가 QR 복원 trip 의미와 일�
       dtc_pending: '',
       raw_json: trip.raw_json,
       memo: trip.memo,
-      source: 'nbt_most2_trip'
+      source: 'nbt_most2_trip',
+      qr_version: 1
     };
+    // NEXT6 R4 확장 27열 — v1 trip 은 모두 빈 값('')
+    for (const col of [
+      'inj_c1_mg', 'inj_c2_mg', 'inj_c3_mg', 'inj_c4_mg', 'inj_max_dev_mg', 'oil_level_mm', 'max_fuel_temp_c',
+      'rail_max_dev_bar', 'boost_max_dev_bar', 'idle_maf_kgh', 'ibs_v', 'ibs_current_a', 'batt_temp_c', 'alt_max_a', 'egr_pct',
+      'clutch_a_fill_mbar', 'clutch_b_fill_mbar', 'clutch_c_fill_mbar', 'clutch_d_fill_mbar', 'clutch_e_fill_mbar',
+      'clutch_a_fast_ms', 'clutch_b_fast_ms', 'clutch_c_fast_ms', 'clutch_d_fast_ms', 'clutch_e_fast_ms',
+      'vtg_oil_age', 'vtg_wear'
+    ]) expectedByColumn[col] = '';
 
     for (const col of gas.HEADERS['OBD스캔']) {
       assert.ok(col in expectedByColumn, `expected mapping missing for column ${col}`);
@@ -585,9 +595,9 @@ test('D1. gas/Code.gs 44열 HEADERS 전 필드가 QR 복원 trip 의미와 일�
     } else {
       assert.equal(norm.timestamp, trip.scanned_at);
     }
-    // 44열 objectToRow_ 형태 (null → '') 변환도 확인
+    // 72열 objectToRow_ 형태 (null → '') 변환도 확인
     const row = gas.HEADERS['OBD스캔'].map((c) => (norm[c] === null || norm[c] === undefined ? '' : norm[c]));
-    assert.equal(row.length, 44);
+    assert.equal(row.length, 72);
   }
 });
 
@@ -661,7 +671,9 @@ test('E1. CRC32 변조 · 너무 짧은 프레임 · 잘못된 텍스트 접두/
   }
   throwsCode(() => q.decodeF11QrPage(new Uint8Array(15)), 'TOO_SHORT');
   throwsCode(() => q.decodeF11QrPage('hello'), 'NOT_F11QR');
-  throwsCode(() => q.decodeF11QrPage('F11:2:' + q.base45Encode(frame)), 'UNSUPPORTED_VERSION');
+  // v20: F11:2: 접두는 지원 — v1 프레임과 섞으면 접두/버전 불일치로 거부, v3 이상은 미지원
+  throwsCode(() => q.decodeF11QrPage('F11:2:' + q.base45Encode(frame)), 'PREFIX_VERSION_MISMATCH');
+  throwsCode(() => q.decodeF11QrPage('F11:3:' + q.base45Encode(frame)), 'UNSUPPORTED_VERSION');
   throwsCode(() => q.decodeF11QrPage('F11:1:abc!'), 'BAD_BASE45');
   throwsCode(() => q.decodeF11QrPage('F11:1:'), 'BAD_BASE45');
   // QR 텍스트 앞뒤 공백은 trim 하지 않는다 (Base45 의 공백은 유효 문자)
@@ -672,8 +684,8 @@ test('E2. 헤더 검증 — magic/version/frame_flags(bit0, bit1..7)/reserved', 
   const payload = q.encodeTripRecord(V1.original_trip);
   // magic
   throwsCode(() => q.decodeF11QrPage(q.buildF11QrFrameRaw({ magic: [0x46, 0x32], payload })), 'BAD_MAGIC');
-  // version
-  throwsCode(() => q.decodeF11QrPage(q.buildF11QrFrameRaw({ version: 2, payload })), 'UNSUPPORTED_VERSION');
+  // version — v1/v2 만 지원, v3 이상은 미지원
+  throwsCode(() => q.decodeF11QrPage(q.buildF11QrFrameRaw({ version: 3, payload })), 'UNSUPPORTED_VERSION');
   // frame_flags bit0 = 1 (압축 예비 — v1 미지원)
   throwsCode(() => q.decodeF11QrPage(q.buildF11QrFrameRaw({ frameFlags: 0x01, payload })), 'UNSUPPORTED_FRAME_FLAGS');
   // frame_flags bit1..7 비-0 거부
@@ -1912,4 +1924,275 @@ test('M6. v19 switchCamera() 가 깨진 렌즈(검은 화면)로 넘어가면 �
       assert.ok(h.statuses.some((s) => s.phase === 'retrying' && s.reason === 'black-frame' && s.deviceId === 'cam-ultra'));
     } finally { scanner.stop(); }
   });
+});
+
+/* -------------------------------------------------------------------------- */
+/* N. v20 — F11QR v2 (NEXT6 R4) · odometer_km 계약 · outbox merge · 72열 스키마  */
+/* -------------------------------------------------------------------------- */
+function mkR4Trip(overrides = {}) {
+  return {
+    ...V1.original_trip,
+    tx_id: 'nbt_20261228_083015_601',
+    scanned_at: '2026-12-28T09:12:45Z',
+    qr_version: 2,
+    inj_c1_mg: 0.42, inj_c2_mg: -0.38, inj_c3_mg: 1.18, inj_c4_mg: -1.22, inj_max_dev_mg: 2.4,
+    oil_level_mm: 64.2,
+    max_fuel_temp_c: 46, rail_max_dev_bar: 18, boost_max_dev_bar: 0.14, idle_maf_kgh: 38.6,
+    ibs_v: 14.28, ibs_current_a: 12.4, batt_temp_c: 18, alt_max_a: 94, egr_pct: 28.4,
+    clutch_fill_mbar: [120, 95, 140, 80, 110],
+    clutch_fast_ms: [24, 18, 32, 16, 22],
+    vtg_oil_age: 48200, vtg_wear: 315,
+    dtc_codes: '12-4A2B00-2F,18-5C1102-08',
+    odometer_km: 179550,
+    ...overrides
+  };
+}
+const R4_EXT_KEY_RE = /^(qr_version|inj_.*|oil_level_mm|max_fuel_temp_c|rail_max_dev_bar|boost_max_dev_bar|idle_maf_kgh|ibs_.*|batt_temp_c|alt_max_a|egr_pct|clutch_.*|vtg_.*)$/;
+
+test('N1. F11QR v2 벡터 4종 + v1 하위호환 벡터 — 기대값 전 필드 일치', () => {
+  assert.equal(v2Vectors.length, 5);
+  for (const vec of v2Vectors) {
+    const page = q.decodeF11QrPage(vec.qr);
+    const exp = vec.expected;
+    assert.equal(page.version, exp.version, `${vec.name} version`);
+    assert.equal(page.batchId, exp.batch_id, `${vec.name} batch_id`);
+    assert.equal(page.pageIndex, exp.page_idx);
+    assert.equal(page.pageCount, exp.page_cnt);
+    assert.equal(page.tripCount, exp.trip_cnt);
+    assert.equal(page.trips.length, exp.trips.length);
+    for (let i = 0; i < exp.trips.length; i++) {
+      const got = page.trips[i];
+      const want = exp.trips[i];
+      for (const [k, ev] of Object.entries(want)) {
+        if (exp.version === 1 && R4_EXT_KEY_RE.test(k)) continue; // v1 은 기존 키 구성 그대로 (100% 하위호환)
+        assert.deepEqual(got[k], ev, `${vec.name} trip[${i}].${k}`);
+      }
+      if (exp.version === 1) {
+        assert.equal(got.qr_version, undefined, 'v1 trip 에는 qr_version 키를 새로 붙이지 않는다');
+        assert.equal(got.odometer_km, null);
+      }
+    }
+  }
+});
+
+test('N2. F11QR v2 인코딩 라운드트립 — R4 확장 필드·DTC·클러치·odometer_km 보존', () => {
+  const trip = mkR4Trip();
+  const frame = q.encodeF11QrPage([trip], { batchId: 610839776, version: 2 });
+  assert.equal(frame[2], 2);
+  const text = q.buildF11QrText(frame, 2);
+  assert.ok(text.startsWith('F11:2:'));
+  const page = q.decodeF11QrPage(text);
+  assert.equal(page.version, 2);
+  assert.equal(page.trips.length, 1);
+  const t = page.trips[0];
+  assert.equal(t.qr_version, 2);
+  assert.equal(t.tx_id, trip.tx_id);
+  assert.equal(t.odometer_km, 179550);
+  assert.equal(t.inj_c1_mg, 0.42);
+  assert.equal(t.inj_c2_mg, -0.38);
+  assert.equal(t.inj_max_dev_mg, 2.4);
+  assert.equal(t.oil_level_mm, 64.2);
+  assert.equal(t.ibs_v, 14.28);
+  assert.equal(t.ibs_current_a, 12.4);
+  assert.equal(t.batt_temp_c, 18);
+  assert.equal(t.alt_max_a, 94);
+  assert.equal(t.egr_pct, 28.4);
+  assert.deepEqual(t.clutch_fill_mbar, [120, 95, 140, 80, 110]);
+  assert.deepEqual(t.clutch_fast_ms, [24, 18, 32, 16, 22]);
+  assert.equal(t.vtg_oil_age, 48200);
+  assert.equal(t.vtg_wear, 315);
+  assert.equal(t.dtc_codes, '12-4A2B00-2F,18-5C1102-08');
+  // 배치 인코딩(v2)도 같은 접두·버전
+  const batch = q.encodeF11QrBatch([trip], { batchId: 5, version: 2 });
+  assert.ok(batch.pages[0].qrText.startsWith('F11:2:'));
+  assert.equal(q.assembleF11QrBatch(batch.pages.map((p) => p.qrText)).trips[0].odometer_km, 179550);
+});
+
+test('N3. odometer_km 계약 — 양수만 Math.round 보존, null/0/음수/비숫자 null', () => {
+  assert.equal(q.normalizeOdometerKm(179550.4), 179550);
+  assert.equal(q.normalizeOdometerKm('179550.6'), 179551);
+  assert.equal(q.normalizeOdometerKm(1), 1);
+  assert.equal(q.normalizeOdometerKm(0), null);
+  assert.equal(q.normalizeOdometerKm(-5), null);
+  assert.equal(q.normalizeOdometerKm(null), null);
+  assert.equal(q.normalizeOdometerKm(''), null);
+  assert.equal(q.normalizeOdometerKm('abc'), null);
+  assert.equal(q.normalizeOdometerKm(NaN), null);
+  assert.equal(q.normalizeOdometerKm(0.4), null); // 반올림 0
+  // 계약 경계 1 .. 2,000,000 km (안티그래비티 와이어 계약 2026-12-28 09:10)
+  assert.equal(q.F11QR_MAX_ODOMETER_KM, 2000000);
+  assert.equal(q.normalizeOdometerKm(2000000), 2000000);
+  assert.equal(q.normalizeOdometerKm(2000001), null);
+  assert.equal(q.normalizeOdometerKm(1999999.6), 2000000);
+  // v2 디코딩: bit19=0 → null
+  const noOdo = { ...V1.original_trip, tx_id: 'nbt_20261228_083015_601', qr_version: 2, odometer_km: null };
+  const p0 = q.decodeF11QrPage(q.buildF11QrText(q.encodeF11QrPage([noOdo], { version: 2 }), 2));
+  assert.equal(p0.trips[0].odometer_km, null);
+  // v1 인코더는 odometer_km 를 싣지 않고 디코딩도 null (하위호환)
+  const tripV1 = { ...V1.original_trip, odometer_km: 179550 };
+  const p1 = q.decodeF11QrPage(q.buildF11QrText(q.encodeF11QrPage([tripV1])));
+  assert.equal(p1.version, 1);
+  assert.equal(p1.trips[0].odometer_km, null);
+  // payload: v2 trip → odometer_km 179550 · v1 → null
+  const t2 = mkR4Trip({ odometer_km: 179550.4 });
+  const page2 = q.decodeF11QrPage(q.buildF11QrText(q.encodeF11QrPage([t2], { version: 2 }), 2));
+  const payload = q.buildObdPayloadFromTrip(page2.trips[0]);
+  assert.equal(payload.odometer_km, 179550);
+  assert.equal(payload.adapter, 'HU_NBT F11QR v2');
+  assert.equal(payload.qr_version, 2);
+  assert.equal(payload.inj_c1_mg, 0.42);
+  assert.equal(payload.clutch_c_fill_mbar, 140);
+  assert.equal(payload.clutch_e_fast_ms, 22);
+  assert.equal(payload.vtg_wear, 315);
+  assert.equal(payload.dtc_codes, '12-4A2B00-2F,18-5C1102-08');
+  const v1payload = q.buildObdPayloadFromTrip(q.decodeF11QrPage(V1.qr_text).trips[0]);
+  assert.equal(v1payload.odometer_km, null);
+  assert.equal(v1payload.qr_version, 1);
+  assert.equal(v1payload.inj_c1_mg, '');
+  // detectMaxOdometer — odometer_km 가 있는 스캔 행에서 총 주행거리 계산
+  assert.equal(detectMaxOdometer([], [{ odometer_km: payload.odometer_km }], 100000), 179550);
+  assert.equal(detectMaxOdometer([], [{ odometer_km: null }], 100000), 100000);
+});
+
+test('N4. F11QR v2 거부 — 접두/버전 불일치 · 예약 ext_bitmap(bit20+) · 범위 초과 · DTC/클러치 길이', () => {
+  const trip = mkR4Trip();
+  const text = q.buildF11QrText(q.encodeF11QrPage([trip], { version: 2 }), 2);
+  throwsCode(() => q.decodeF11QrPage('F11:1:' + text.slice('F11:2:'.length)), 'PREFIX_VERSION_MISMATCH');
+  throwsCode(() => q.decodeF11QrPage(q.buildF11QrText(q.encodeF11QrPage([trip]), 2)), 'PREFIX_VERSION_MISMATCH');
+  // 최소 v2 레코드: tx_type1(nbt_boot_1_2) + samples1/trip_km0/trip_min1 + flags0 + bitmap0 + ext_bitmap(u32 LE) + ext
+  const recBase = (extBitmap, extBytes = []) => Uint8Array.from([
+    1, 1, 2,
+    1, 0, 1,
+    0,
+    0, 0, 0, 0,
+    extBitmap & 0xFF, (extBitmap >>> 8) & 0xFF, (extBitmap >>> 16) & 0xFF, (extBitmap >>> 24) & 0xFF,
+    ...extBytes
+  ]);
+  const decRaw = (payload) => q.decodeF11QrPage(q.buildF11QrFrameRaw({ version: 2, payload }));
+  throwsCode(() => decRaw(recBase(1 << 20)), 'RESERVED_EXT_BITMAP');
+  throwsCode(() => decRaw(recBase(1 << 31)), 'RESERVED_EXT_BITMAP');
+  throwsCode(() => decRaw(recBase(1 << 15, [0])), 'BAD_FIELD'); // DTC 0개
+  throwsCode(() => decRaw(recBase(1 << 16, [...q.encodeUvarint(20001), 0, 0, 0, 0, 0, 0, 0, 0, 0])), 'OUT_OF_RANGE'); // fill 상한 초과
+  throwsCode(() => decRaw(recBase(1 << 19, [...q.encodeUvarint(2000001)])), 'OUT_OF_RANGE'); // odometer 상한 초과
+  // bit19=1 & 0 → null / 179550 → 179550 / 경계 2,000,000 → 2,000,000
+  assert.equal(decRaw(recBase(1 << 19, [0])).trips[0].odometer_km, null);
+  assert.equal(decRaw(recBase(1 << 19, [...q.encodeUvarint(179550)])).trips[0].odometer_km, 179550);
+  assert.equal(decRaw(recBase(1 << 19, [...q.encodeUvarint(2000000)])).trips[0].odometer_km, 2000000);
+  // 인코딩 측 범위·형식 거부
+  throwsCode(() => q.encodeTripRecord(mkR4Trip({ egr_pct: 101 }), 2), 'OUT_OF_RANGE');
+  throwsCode(() => q.encodeTripRecord(mkR4Trip({ dtc_codes: 'ZZ' }), 2), 'BAD_FIELD');
+  throwsCode(() => q.encodeTripRecord(mkR4Trip({ odometer_km: 2000001 }), 2), 'OUT_OF_RANGE');
+  // ext_bitmap 0 인 v2 레코드는 통과하고 확장 필드는 모두 null
+  const zero = decRaw(recBase(0)).trips[0];
+  assert.equal(zero.qr_version, 2);
+  assert.equal(zero.inj_c1_mg, null);
+  assert.equal(zero.odometer_km, null);
+  assert.equal(zero.dtc_codes, '');
+});
+
+test('N5. r4ExtToObdCols — 배열/평면 키 평탄화 및 빈 값 처리', () => {
+  const cols = q.r4ExtToObdCols({ qr_version: 2, clutch_fill_mbar: [1, 2, 3, 4, 5], clutch_fast_ms: [6, 7, 8, 9, 10], inj_c1_mg: 0.5, vtg_wear: 315 });
+  assert.equal(cols.qr_version, 2);
+  assert.equal(cols.inj_c1_mg, 0.5);
+  assert.equal(cols.clutch_c_fill_mbar, 3);
+  assert.equal(cols.clutch_d_fast_ms, 9);
+  assert.equal(cols.vtg_wear, 315);
+  assert.equal(cols.ibs_v, '');
+  const flat = q.r4ExtToObdCols({ clutch_a_fill_mbar: 11, clutch_b_fast_ms: 22 });
+  assert.equal(flat.clutch_a_fill_mbar, 11);
+  assert.equal(flat.clutch_b_fast_ms, 22);
+  assert.equal(flat.clutch_a_fast_ms, '');
+});
+
+test('N6. mergeOutboxIntoSnapshot — 서버 스냅샷에 오프라인/격리 outbox 변이 보존', () => {
+  const server = {
+    records: [{ id: 'r1', tx_id: 't1', title: '기존', amount: 100, odometer_km: 100000, deleted_at: '' }],
+    cycles: [{ part_code: 'ENG_OIL', name: '엔진오일', last_km: 100000 }],
+    recalls: [{ recall_id: 'RC-1', status: '미완료' }],
+    obdScans: [{ tx_id: 's1', odometer_km: 100000 }],
+    meta: { serverTime: '2026-12-28T00:00:00Z' }
+  };
+  const outbox = [
+    { tx_id: 'qr1', action: 'append_obd', created_at: '2026-12-28T00:00:01Z', status: 'pending', payload: { tx_id: 'qr1', odometer_km: 179550 } },
+    { tx_id: 'qr1dup', action: 'append_obd', created_at: '2026-12-28T00:00:02Z', payload: { tx_id: 's1', odometer_km: 1 } },
+    { tx_id: 't2', action: 'append_record', created_at: '2026-12-28T00:00:03Z', payload: { id: 'r2', tx_id: 't2', title: '신규 주유', amount: 80000, odometer_km: 179600 } },
+    { tx_id: 'u1', action: 'update_record', created_at: '2026-12-28T00:00:04Z', payload: { id: 'r1', tx_id: 't1', title: '수정', amount: 150, odometer_km: 100000, deleted_at: '' } },
+    { tx_id: 'd1', action: 'delete_record', created_at: '2026-12-28T00:00:05Z', payload: { id: 'r2', deleted_at: '2026-12-28T00:00:05Z' } },
+    { tx_id: 'c1', action: 'check_maintenance', created_at: '2026-12-28T00:00:06Z', payload: { record: { id: 'r3', tx_id: 't3', title: '엔진오일', odometer_km: 179700 }, part_code: 'ENG_OIL' } },
+    { tx_id: 'cy1', action: 'upsert_cycle', created_at: '2026-12-28T00:00:07Z', payload: { part_code: 'ENG_OIL', last_km: 179700 } },
+    { tx_id: 'rc1', action: 'update_recall', created_at: '2026-12-28T00:00:08Z', payload: { recall_id: 'RC-1', status: '완료' } },
+    { tx_id: 'bi1', action: 'bulk_import', created_at: '2026-12-28T00:00:09Z', payload: { records: [{ id: 'r9', tx_id: 't9', title: '가져오기' }], cycles: [], recalls: [] } },
+    { tx_id: 'x', action: 'unknown_action', payload: {} }
+  ];
+  const merged = mergeOutboxIntoSnapshot(server, outbox);
+  assert.equal(server.obdScans.length, 1, '원본 snapshot 배열 불변');
+  assert.deepEqual(merged.obdScans.map((s) => s.tx_id).sort(), ['qr1', 's1']);
+  assert.equal(merged.obdScans.find((s) => s.tx_id === 'qr1').odometer_km, 179550);
+  assert.equal(merged.records.find((r) => r.id === 'r1').title, '수정');
+  assert.equal(merged.records.find((r) => r.id === 'r1').odometer_km, 100000, 'merge 는 payload 에 없는 서버 필드를 보존');
+  assert.equal(merged.records.find((r) => r.id === 'r2').deleted_at, '2026-12-28T00:00:05Z', 'append 후 delete 순서 적용');
+  assert.ok(merged.records.some((r) => r.id === 'r3'));
+  assert.ok(merged.records.some((r) => r.id === 'r9'));
+  assert.equal(merged.cycles.find((c) => c.part_code === 'ENG_OIL').last_km, 179700);
+  assert.equal(merged.cycles.find((c) => c.part_code === 'ENG_OIL').name, '엔진오일');
+  assert.equal(merged.recalls.find((r) => r.recall_id === 'RC-1').status, '완료');
+  // pullAll 이 서버 스냅샷 + outbox 를 합쳐 저장하는지 확인
+});
+
+test('N7. enqueueMany — created_at 1ms 순차 FIFO · 오프라인 보존 · 빈 목록 · 1회 flush', async () => {
+  await clearAllLocalData();
+  installFetch((body) => jsonRes({ ok: true, deduped: false, tx_id: body.payload.tx_id }));
+  try {
+    const res = await enqueueMany(SETTINGS, [
+      { action: 'append_obd', payload: { tx_id: 'nbt_boot_7_1', memo: 'a' }, txId: 'nbt_boot_7_1' },
+      { action: 'append_obd', payload: { tx_id: 'nbt_boot_7_2', memo: 'b' }, txId: 'nbt_boot_7_2' },
+      { action: 'append_obd', payload: { tx_id: 'nbt_boot_7_3', memo: 'c' }, txId: 'nbt_boot_7_3' }
+    ]);
+    assert.equal(res.queued, true);
+    assert.equal(res.synced, true);
+    assert.equal(res.uploaded, 3);
+    assert.equal(res.failed, 0);
+    assert.equal(fetchCalls.length, 3);
+    assert.deepEqual(fetchCalls.map((c) => c.body.payload.tx_id), ['nbt_boot_7_1', 'nbt_boot_7_2', 'nbt_boot_7_3']);
+    assert.equal((await listOutbox()).length, 0);
+    // 오프라인/미설정 — 큐에 순서대로 남는다
+    const off = await enqueueMany({ gasUrl: '', apiToken: '' }, [
+      { action: 'append_obd', payload: { tx_id: 'a1' }, txId: 'a1' },
+      { action: 'append_obd', payload: { tx_id: 'a2' }, txId: 'a2' }
+    ]);
+    assert.equal(off.synced, false);
+    assert.equal(off.remaining, 2);
+    const q2 = await listOutbox();
+    assert.deepEqual(q2.map((x) => x.tx_id), ['a1', 'a2']);
+    assert.ok(q2[0].created_at < q2[1].created_at, 'created_at 1ms 순차 → FIFO 보장');
+    // 빈 목록
+    await clearAllLocalData();
+    const empty = await enqueueMany(SETTINGS, []);
+    assert.equal(empty.synced, true);
+  } finally {
+    restoreFetch();
+  }
+});
+
+test('N8. OBD_COLUMNS(72) == gas HEADERS["OBD스캔"] · v2 trip 72열 payload 매칭', () => {
+  const gas = loadGasCode();
+  assert.deepEqual([...gas.HEADERS['OBD스캔']], [...q.OBD_COLUMNS]);
+  assert.equal(q.OBD_COLUMNS.length, 72);
+  const trip = mkR4Trip();
+  const page = q.decodeF11QrPage(q.buildF11QrText(q.encodeF11QrPage([trip], { version: 2 }), 2));
+  const payload = q.buildObdPayloadFromTrip(page.trips[0]);
+  const norm = gas.normalizeObdPayload_(payload);
+  assert.equal(norm.qr_version, 2);
+  assert.equal(norm.odometer_km, 179550);
+  assert.equal(norm.inj_c1_mg, 0.42);
+  assert.equal(norm.oil_level_mm, 64.2);
+  assert.equal(norm.ibs_v, 14.28);
+  assert.equal(norm.clutch_a_fill_mbar, 120);
+  assert.equal(norm.clutch_e_fast_ms, 22);
+  assert.equal(norm.vtg_oil_age, 48200);
+  assert.equal(norm.vtg_wear, 315);
+  assert.equal(norm.dtc_stored, '12-4A2B00-2F,18-5C1102-08');
+  assert.equal(norm.adapter, 'HU_NBT F11QR v2');
+  // NEXT6 R4 확장 28열(qr_version~vtg_wear)은 normalize 결과에 키가 모두 존재
+  for (const col of q.OBD_COLUMNS.slice(44)) assert.ok(col in norm, `normalize 결과에 ${col} 누락`);
 });

@@ -360,21 +360,27 @@ test('C4. findLatestTripFuelHint — qrTrips 만 있어도 최신순 정렬 (rec
 
 function loadGas(globals = {}) {
   const code = fs.readFileSync(path.join(__dirname, '..', 'gas', 'Code.gs'), 'utf8');
+  const propsStore = {};
   const ctx = vm.createContext({
     PropertiesService: {
-      getScriptProperties: () => ({ getProperty: () => null })
+      getScriptProperties: () => ({
+        getProperty: (k) => (Object.prototype.hasOwnProperty.call(propsStore, k) ? propsStore[k] : null),
+        setProperty: (k, v) => { propsStore[k] = String(v); }
+      })
     },
     ...globals
   });
   vm.runInContext(`${code}\n;globalThis.__GAS_TEST__ = {
     HEADERS, normalizeObdPayload_, migrateObdHeaders, migrateObdHeaders_,
-    buildHealthSummary_, doPost, toNumOrNull_
+    buildHealthSummary_, doPost, toNumOrNull_, handleAppendObd_, ensureObdSchema_,
+    readSheetObjects_, readHeaderRow_, objectToRow_
   };`, ctx, { filename: 'gas/Code.gs' });
+  ctx.__GAS_TEST__.__props = () => propsStore;
   return ctx.__GAS_TEST__;
 }
 
 function makeMockSheet(headerRow, rows = []) {
-  const st = { headers: [...headerRow], rows: rows.map((r) => [...r]), setValueCalls: [], frozen: false, styled: false };
+  const st = { headers: [...headerRow], rows: rows.map((r) => [...r]), setValueCalls: [], frozen: false, styled: false, maxCols: Math.max(headerRow.length, 1) };
   const range = (row, col, numRows = 1, numCols = 1) => ({
     getValues: () => {
       if (row === 1) {
@@ -403,15 +409,21 @@ function makeMockSheet(headerRow, rows = []) {
   return {
     st,
     getLastColumn: () => st.headers.length,
+    getMaxColumns: () => st.maxCols,
+    insertColumnsAfter: (after, n) => {
+      st.maxCols = Math.max(st.maxCols, after + n);
+      while (st.headers.length < st.maxCols) st.headers.push('');
+    },
     getLastRow: () => 1 + st.rows.length,
     getRange: range,
+    appendRow: (row) => { st.rows.push([...row]); },
     setFrozenRows: (v) => { st.frozen = true; }
   };
 }
 
-test('D1. gas/Code.gs v18 — vm 로드 + 신규 심볼 존재 (migrateObdHeaders / get_health_summary)', () => {
+test('D1. gas/Code.gs v20 — vm 로드 + 신규 심볼 존재 (migrateObdHeaders / get_health_summary) · 72열 템플릿', () => {
   const gas = loadGas();
-  assert.equal(gas.HEADERS['OBD스캔'].length, 44);
+  assert.equal(gas.HEADERS['OBD스캔'].length, 72);
   assert.equal(typeof gas.migrateObdHeaders, 'function');
   assert.equal(typeof gas.migrateObdHeaders_, 'function');
   assert.equal(typeof gas.buildHealthSummary_, 'function');
@@ -451,23 +463,24 @@ test('D2. migrateObdHeaders — 라이브 v2.0 28열 헤더는 거부(SCHEMA_MIS
   assert.equal(obd.st.rows.length, 1);
 });
 
-test('D3. migrateObdHeaders — 구 28열 템플릿 시트는 기존 헤더·데이터 보존 + 누락 16열만 보충(44열)', () => {
+test('D3. migrateObdHeaders — 구 44열 템플릿 시트는 기존 헤더·데이터 보존 + 누락 28열만 보충(72열)', () => {
   const gas0 = loadGas();
-  const TEMPLATE_44 = gas0.HEADERS['OBD스캔'];
-  const OLD_28 = TEMPLATE_44.slice(0, 28);
-  const obd = makeMockSheet(OLD_28, [['obd_1', 'tx_1', '2026-12-01 09:00', 100000, 'Vgate']]);
+  const TEMPLATE_72 = gas0.HEADERS['OBD스캔'];
+  const OLD_44 = TEMPLATE_72.slice(0, 44);
+  const obd = makeMockSheet(OLD_44, [['obd_1', 'tx_1', '2026-12-01 09:00', 100000, 'Vgate']]);
   const ss = { getSheetByName: (name) => (name === 'OBD스캔' ? obd : null) };
   const gas = loadGas({ SpreadsheetApp: { getActiveSpreadsheet: () => ss } });
   const res = gas.migrateObdHeaders();
   assert.equal(res.ok, true);
-  assert.equal(res.added, 16);
-  assert.equal(res.totalCols, 44);
-  assert.equal(obd.st.headers.length, 44);
-  assert.deepEqual([...obd.st.headers], [...TEMPLATE_44]);
+  assert.equal(res.added, 28);
+  assert.equal(res.totalCols, 72);
+  assert.equal(obd.st.headers.length, 72);
+  assert.deepEqual([...obd.st.headers], [...TEMPLATE_72]);
   assert.deepEqual(obd.st.rows, [['obd_1', 'tx_1', '2026-12-01 09:00', 100000, 'Vgate']], '기존 데이터 행은 그대로');
   assert.equal(obd.st.frozen, true);
   assert.equal(obd.st.styled, true);
-  // 이미 44열이면 added 0
+  assert.equal(gas.__props().OBD_SCHEMA_COLS, '72');
+  // 이미 72열이면 added 0
   const res2 = gas.migrateObdHeaders();
   assert.equal(res2.ok, true);
   assert.equal(res2.added, 0);
@@ -577,4 +590,159 @@ test('D5. doPost get_health_summary — 토큰 검증 후 잠금 없이 요약 �
   assert.equal(out.vehicle.recordCount, 0);
   assert.equal(out.maintenance.openRecalls, 0);
   assert.equal(out.dpfBatterySummary.recentTripCount, 0);
+});
+
+/* -------------------------------------------------------------------------- */
+/* D6~D8 (v20) — 72열 R4 템플릿 · SCHEMA_MISMATCH 안전 보존 · r4Summary          */
+/* -------------------------------------------------------------------------- */
+const LIVE_28 = [
+  'tx_id', 'scanned_at', 'source', 'odometer_km', 'battery_v', 'coolant_c', 'oil_c', 'intake_c', 'fuel_pct', 'boost_bar',
+  'atf_c', 'dpf_soot', 'dtc_codes', 'raw_json', 'memo', 'fuel_l', 'range_km', 'battery_soc_pct', 'ambient_temp_c',
+  'start_clt_c', 'warmup_to_75c_s', 'min_batt_v', 'max_clt_c', 'max_eoil_c', 'max_atf_c', 'diffp_idle_hpa',
+  'diffp_load_hpa', 'dpf_regen_interrupted'
+];
+
+function v2ScanPayload(overrides = {}) {
+  return {
+    tx_id: 'nbt_20261228_083015_601', scanned_at: '2026-12-28T09:12:45Z', source: 'nbt_most2_trip',
+    adapter: 'HU_NBT F11QR v2', odometer_km: 179550, battery_v: 14.32, coolant_c: 88, oil_c: 94.4, intake_c: 21,
+    fuel_pct: 60.6, boost_bar: 1.48, atf_c: 74, dpf_soot: 18.74, dtc_codes: '12-4A2B00-2F',
+    raw_json: '{}', memo: 'trip 28km 42m', fuel_l: 42.4, range_km: 612, battery_soc_pct: 84,
+    ambient_temp_c: 3.6, start_clt_c: 6, warmup_to_75c_s: 420, min_batt_v: 12.18, max_clt_c: 92,
+    max_eoil_c: 98.2, max_atf_c: 79, diffp_idle_hpa: 11.4, diffp_load_hpa: 142.8, dpf_regen_interrupted: 0,
+    qr_version: 2, inj_c1_mg: 0.42, inj_c2_mg: -0.38, inj_c3_mg: 1.18, inj_c4_mg: -1.22, inj_max_dev_mg: 2.4,
+    oil_level_mm: 64.2, max_fuel_temp_c: 46, rail_max_dev_bar: 18, boost_max_dev_bar: 0.14, idle_maf_kgh: 38.6,
+    ibs_v: 14.28, ibs_current_a: 12.4, batt_temp_c: 18, alt_max_a: 94, egr_pct: 28.4,
+    clutch_fill_mbar: [120, 95, 140, 80, 110], clutch_fast_ms: [24, 18, 32, 16, 22],
+    vtg_oil_age: 48200, vtg_wear: 315,
+    ...overrides
+  };
+}
+
+test('D6. handleAppendObd_ — 라이브 v2.0 28열 시트는 헤더 무변경(SCHEMA_MISMATCH) + 실제 헤더 이름으로 안전 append·tx_id 멱등', () => {
+  const obd = makeMockSheet(LIVE_28, []);
+  const ss = { getSheetByName: (name) => (name === 'OBD스캔' ? obd : null), getSpreadsheetTimeZone: () => 'Asia/Seoul' };
+  const gas = loadGas({ SpreadsheetApp: { getActiveSpreadsheet: () => ss } });
+  const payload = v2ScanPayload();
+  const res = gas.handleAppendObd_(ss, payload);
+  assert.equal(res.ok, true);
+  assert.equal(res.deduped, false);
+  assert.equal(res.schema, 'header-driven');
+  assert.equal(res.tx_id, payload.tx_id);
+  // 라이브 28열 헤더는 한 글자도 바뀌지 않는다 (setValue 0, 열 확장 0)
+  assert.equal(obd.st.setValueCalls.length, 0);
+  assert.deepEqual(obd.st.headers, LIVE_28);
+  assert.equal(obd.st.maxCols, 28);
+  assert.equal(gas.__props().OBD_SCHEMA_COLS, undefined, 'SCHEMA_MISMATCH 면 템플릿 스키마로 표시하지 않는다');
+  // 행은 28열·실제 헤더 순서로 매핑
+  assert.equal(obd.st.rows.length, 1);
+  const row = obd.st.rows[0];
+  assert.equal(row.length, 28);
+  const byHeader = Object.fromEntries(LIVE_28.map((h, i) => [h, row[i]]));
+  assert.equal(byHeader.tx_id, payload.tx_id);
+  assert.equal(byHeader.scanned_at, payload.scanned_at);
+  assert.equal(byHeader.source, 'nbt_most2_trip');
+  assert.equal(byHeader.odometer_km, 179550, 'v20: 양수 odometer_km 를 그대로 기록');
+  assert.equal(byHeader.oil_c, 94.4);
+  assert.equal(byHeader.fuel_pct, 60.6);
+  assert.equal(byHeader.dpf_soot, 18.74);
+  assert.equal(byHeader.dtc_codes, '12-4A2B00-2F');
+  assert.equal(byHeader.dpf_regen_interrupted, 'FALSE');
+  // 같은 tx_id 재전송 → dedupe (행 추가 없음)
+  const res2 = gas.handleAppendObd_(ss, payload);
+  assert.equal(res2.ok, true);
+  assert.equal(res2.deduped, true);
+  assert.equal(obd.st.rows.length, 1);
+  // sync_all 읽기도 실제 헤더 이름으로 28열 객체를 돌려준다
+  const objs = gas.readSheetObjects_(ss, 'OBD스캔');
+  assert.equal(objs.length, 1);
+  assert.equal(objs[0].tx_id, payload.tx_id);
+  assert.equal(objs[0].odometer_km, 179550);
+});
+
+test('D7. handleAppendObd_ — 44열 템플릿 시트는 72열 자동 보충 후 R4 컬럼 포함 행 추가', () => {
+  const gas0 = loadGas();
+  const TEMPLATE_72 = gas0.HEADERS['OBD스캔'];
+  const OLD_44 = TEMPLATE_72.slice(0, 44);
+  const oldRow = new Array(44).fill('');
+  oldRow[0] = 'obd_old'; oldRow[1] = 'tx_old'; oldRow[2] = '2026-12-01 09:00'; oldRow[3] = 100000;
+  const obd = makeMockSheet(OLD_44, [oldRow]);
+  const ss = { getSheetByName: (name) => (name === 'OBD스캔' ? obd : null) };
+  const gas = loadGas({ SpreadsheetApp: { getActiveSpreadsheet: () => ss } });
+  const payload = v2ScanPayload();
+  const res = gas.handleAppendObd_(ss, payload);
+  assert.equal(res.ok, true);
+  assert.equal(res.deduped, false);
+  assert.equal(res.schema, 'template-72');
+  assert.equal(obd.st.headers.length, 72);
+  assert.deepEqual([...obd.st.headers], [...TEMPLATE_72]);
+  assert.equal(gas.__props().OBD_SCHEMA_COLS, '72');
+  assert.equal(obd.st.rows.length, 2);
+  assert.deepEqual(obd.st.rows[0], oldRow, '기존 데이터 행 보존');
+  const newRow = obd.st.rows[1];
+  assert.equal(newRow.length, 72);
+  const col = (name) => TEMPLATE_72.indexOf(name);
+  assert.equal(newRow[col('tx_id')], payload.tx_id);
+  assert.equal(newRow[col('odometer_km')], 179550);
+  assert.equal(newRow[col('adapter')], 'HU_NBT F11QR v2');
+  assert.equal(newRow[col('dtc_stored')], '12-4A2B00-2F');
+  assert.equal(newRow[col('qr_version')], 2);
+  assert.equal(newRow[col('inj_c1_mg')], 0.42);
+  assert.equal(newRow[col('oil_level_mm')], 64.2);
+  assert.equal(newRow[col('egr_pct')], 28.4);
+  assert.equal(newRow[col('clutch_c_fill_mbar')], 140);
+  assert.equal(newRow[col('clutch_e_fast_ms')], 22);
+  assert.equal(newRow[col('vtg_oil_age')], 48200);
+  assert.equal(newRow[col('vtg_wear')], 315);
+  // 같은 tx_id 재전송 dedupe
+  const res2 = gas.handleAppendObd_(ss, payload);
+  assert.equal(res2.deduped, true);
+  assert.equal(obd.st.rows.length, 2);
+});
+
+test('D8. buildHealthSummary_ — r4Summary (인젝터 편차·EGR 평균·IBS·DTC·최신 클러치·오일레벨)', () => {
+  const gas0 = loadGas();
+  const H = gas0.HEADERS;
+  const toRow = (tab, obj) => H[tab].map((c) => (obj[c] === undefined || obj[c] === null ? '' : obj[c]));
+  const scanRows = [
+    toRow('OBD스캔', {
+      scan_id: 's1', tx_id: 'tx1', timestamp: '2026-12-27 09:00', fuel_l: 30, dpf_regen_interrupted: 'FALSE',
+      qr_version: 2, inj_c1_mg: 0.2, inj_c2_mg: -0.1, inj_c3_mg: 0.3, inj_c4_mg: -0.4, inj_max_dev_mg: 0.8,
+      oil_level_mm: 63.8, egr_pct: 24.0, ibs_v: 14.3, ibs_current_a: 4.2, batt_temp_c: 12, alt_max_a: 90,
+      dtc_stored: '', clutch_a_fill_mbar: 118, clutch_b_fill_mbar: 96, clutch_c_fill_mbar: 138, clutch_d_fill_mbar: 82, clutch_e_fill_mbar: 108,
+      clutch_a_fast_ms: 22, clutch_b_fast_ms: 17, clutch_c_fast_ms: 30, clutch_d_fast_ms: 15, clutch_e_fast_ms: 20,
+      vtg_oil_age: 48200, vtg_wear: 315
+    }),
+    toRow('OBD스캔', {
+      scan_id: 's2', tx_id: 'tx2', timestamp: '2026-12-28 09:00', fuel_l: 42, dpf_regen_interrupted: 'FALSE',
+      qr_version: 2, inj_c1_mg: 0.42, inj_c2_mg: -0.38, inj_c3_mg: 1.18, inj_c4_mg: -1.22, inj_max_dev_mg: 2.4,
+      oil_level_mm: 64.2, egr_pct: 28.4, ibs_v: 14.28, ibs_current_a: 12.4, batt_temp_c: -6, alt_max_a: 94,
+      dtc_stored: '12-4A2B00-2F', clutch_a_fill_mbar: 120, clutch_b_fill_mbar: 95, clutch_c_fill_mbar: 140,
+      clutch_d_fill_mbar: 80, clutch_e_fill_mbar: 110, clutch_a_fast_ms: 24, clutch_b_fast_ms: 18,
+      clutch_c_fast_ms: 32, clutch_d_fast_ms: 16, clutch_e_fast_ms: 22, vtg_oil_age: 48300, vtg_wear: 320
+    })
+  ];
+  const sheets = {
+    '기록': makeMockSheet(H['기록'], []),
+    '교환주기': makeMockSheet(H['교환주기'], []),
+    '리콜': makeMockSheet(H['리콜'], []),
+    'OBD스캔': makeMockSheet(H['OBD스캔'], scanRows)
+  };
+  const ss = { getSheetByName: (n) => sheets[n] || null, getSpreadsheetTimeZone: () => 'Asia/Seoul' };
+  const gas = loadGas({ SpreadsheetApp: { getActiveSpreadsheet: () => ss }, Utilities: { formatDate: (d) => String(d) } });
+  const res = gas.buildHealthSummary_(ss);
+  const r4 = res.r4Summary;
+  assert.ok(r4, 'r4Summary 존재');
+  assert.equal(r4.latestOilLevelMm, 64.2);
+  assert.equal(r4.avgInjMaxDevMg, 1.6); // (0.8 + 2.4) / 2
+  assert.equal(r4.latestInjC1Mg, 0.42);
+  assert.equal(r4.latestInjC4Mg, -1.22);
+  assert.equal(r4.avgEgrPct, 26.2); // (24.0 + 28.4) / 2
+  assert.equal(r4.latestIbsV, 14.28);
+  assert.equal(r4.minBattTempC, -6);
+  assert.equal(r4.maxAltA, 94);
+  assert.equal(r4.latestDtc, '12-4A2B00-2F');
+  assert.deepEqual([...r4.latestClutch.fill_mbar], [120, 95, 140, 80, 110]);
+  assert.deepEqual([...r4.latestClutch.fast_ms], [24, 18, 32, 16, 22]);
+  assert.equal(r4.latestClutch.timestamp, '2026-12-28 09:00');
 });
