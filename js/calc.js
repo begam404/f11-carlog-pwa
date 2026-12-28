@@ -430,6 +430,211 @@ export function findLatestTripFuelHint(obdScans, qrTrips = [], tankCapacityL = V
   };
 }
 
+/* -------------------------------------------------------------------------- */
+/* v21: 트립별 구간연비 — OBD스캔의 odometer_km(우선)/trip_km + fuel_l 만 사용     */
+/*   (누적 연료 분사량 등 새 채널은 추가하지 않는다)                              */
+/* -------------------------------------------------------------------------- */
+export const TRIP_MPG_DEFAULTS = Object.freeze({
+  minDistanceKm: 30, // 이보다 짧은 구간은 정수 L 반올림 오차가 커서 '누적 중' 처리(기준점 유지)
+  minFuelL: 2,       // 마찬가지로 소모량이 2L 미만이면 '누적 중'
+  minKmPerL: 3,      // km/L < 3 → 이상치 제외
+  maxKmPerL: 40,     // km/L > 40 → 이상치 제외
+  recentCount: 5
+});
+
+/** 표시용 시각 문자열 → KST 기준 정렬용 epoch ms (형식이 아니면 null) */
+function tripStampSortMs_(raw) {
+  const label = formatKstTimestamp_(raw);
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(label);
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])) - 9 * 3600 * 1000;
+}
+
+function parseRawJsonObject_(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object') return raw;
+  if (typeof raw !== 'string') return null;
+  try {
+    const o = JSON.parse(raw);
+    return o && typeof o === 'object' ? o : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+/**
+ * OBD 스캔 한 행 → 구간연비 계산용 유효 행.
+ * - 시각: scanned_at 우선, 없으면 timestamp. 시각이 없거나 해석 불가면 제외.
+ * - 거리: odometer_km(양수) 우선, 없으면 trip_km(양수). trip_km 은 행 또는 raw_json 안에서 찾는다.
+ * - 연료: fuel_l(양수). 없으면 raw_json 의 fuel_l 을 본다.
+ */
+function resolveTripFuelRow_(scan, fallbackIdx = 0) {
+  if (!scan || typeof scan !== 'object') return null;
+  const rawObj = parseRawJsonObject_(scan.raw_json);
+  const tsRaw = String(
+    (scan.scanned_at !== undefined && scan.scanned_at !== null && scan.scanned_at !== '')
+      ? scan.scanned_at
+      : (scan.timestamp !== undefined && scan.timestamp !== null ? scan.timestamp : '')
+  ).trim();
+  if (!tsRaw) return null;
+  const sortMs = tripStampSortMs_(tsRaw);
+  if (sortMs === null) return null;
+
+  let fuelL = toNumberOrNull(scan.fuel_l);
+  if (fuelL === null || fuelL <= 0) {
+    fuelL = rawObj ? toNumberOrNull(rawObj.fuel_l) : null;
+  }
+  if (fuelL === null || fuelL <= 0) return null;
+
+  let source = null;
+  let distance = null;
+  const odo = toNumberOrNull(scan.odometer_km);
+  if (odo !== null && odo > 0) {
+    source = 'odometer';
+    distance = odo;
+  } else {
+    let tkm = toNumberOrNull(scan.trip_km);
+    if (tkm === null || tkm <= 0) tkm = rawObj ? toNumberOrNull(rawObj.trip_km) : null;
+    if (tkm !== null && tkm > 0) {
+      source = 'trip';
+      distance = tkm;
+    }
+  }
+  if (source === null) return null;
+
+  const key = String(scan.tx_id || scan.scan_id || '').trim();
+  return {
+    key: key || `__anon_${fallbackIdx}`,
+    idx: fallbackIdx,
+    ts: formatKstTimestamp_(tsRaw), // 'YYYY-MM-DD HH:MM' (KST)
+    sortMs,
+    fuelL,
+    distanceKm: distance,
+    source
+  };
+}
+
+/**
+ * v21 트립별 구간연비.
+ * OBD스캔 행들의 `odometer_km`(우선)·`trip_km` 과 `fuel_l` 만으로 시간순 구간(기준점 → 현재)을 계산한다.
+ *
+ * 규칙:
+ *  - `curr.fuel_l > prev.fuel_l` → 주유 발생으로 보고 구간 리셋(연비 미계산, 새 기준점)
+ *  - 거리 소스 불일치(odometer_km ↔ trip_km) 또는 Δ거리 <= 0 → 기준점만 갱신
+ *  - 짧은 구간(Δ거리 < minDistanceKm 또는 Δfuel < minFuelL) → '누적 중'으로 건너뛰고
+ *    기준점(anchor)을 유지해 다음 유효 행까지 합산
+ *  - 비정상 극단치(km/L < minKmPerL 또는 > maxKmPerL) → '이상치'로 제외하고 새 기준점
+ *
+ * 반환: { segments(시간순), recent(최신순 최대 recentCount), latest, segmentCount,
+ *         totalDistanceKm, totalFuelL, weightedAvgKmPerL(Σkm/ΣL), latestKmPerL,
+ *         skipped{short,refuel,reset,anomaly}, counts{...}, rowCount, invalidCount }
+ */
+export function computeTripFuelEfficiency(obdScans, options = {}) {
+  const cfg = { ...TRIP_MPG_DEFAULTS, ...(options && typeof options === 'object' ? options : {}) };
+  const minDistanceKm = Number.isFinite(Number(cfg.minDistanceKm)) ? Number(cfg.minDistanceKm) : TRIP_MPG_DEFAULTS.minDistanceKm;
+  const minFuelL = Number.isFinite(Number(cfg.minFuelL)) ? Number(cfg.minFuelL) : TRIP_MPG_DEFAULTS.minFuelL;
+  const minKmPerL = Number.isFinite(Number(cfg.minKmPerL)) ? Number(cfg.minKmPerL) : TRIP_MPG_DEFAULTS.minKmPerL;
+  const maxKmPerL = Number.isFinite(Number(cfg.maxKmPerL)) ? Number(cfg.maxKmPerL) : TRIP_MPG_DEFAULTS.maxKmPerL;
+  const recentCount = Math.max(1, Math.round(Number(cfg.recentCount) || TRIP_MPG_DEFAULTS.recentCount));
+
+  const list = Array.isArray(obdScans) ? obdScans : [];
+  const seen = new Set();
+  const rows = [];
+  let invalidCount = 0;
+  list.forEach((scan, i) => {
+    const r = resolveTripFuelRow_(scan, i);
+    if (!r) { invalidCount += 1; return; }
+    if (seen.has(r.key)) return; // 같은 tx_id 사본(로컬 행 ↔ outbox/시트)은 1번만
+    seen.add(r.key);
+    rows.push(r);
+  });
+  rows.sort((a, b) => (a.sortMs - b.sortMs) || (a.idx - b.idx));
+
+  const segments = [];
+  const skipped = { short: [], refuel: [], reset: [], anomaly: [] };
+  let anchor = null;
+  let prev = null;
+  for (const row of rows) {
+    if (!anchor) { anchor = row; prev = row; continue; }
+
+    // 1) 주유 발생: 직전 행보다 잔량이 늘었으면 구간을 끊고 새 기준점으로
+    if (row.fuelL > prev.fuelL) {
+      skipped.refuel.push({ ts: row.ts, fromTs: prev.ts, fuelL: row.fuelL, prevFuelL: prev.fuelL });
+      anchor = row;
+      prev = row;
+      continue;
+    }
+    // 2) 거리 소스 불일치 → 기준점만 갱신
+    if (row.source !== anchor.source) {
+      skipped.reset.push({ ts: row.ts, fromTs: anchor.ts, reason: 'source', fromSource: anchor.source, toSource: row.source });
+      anchor = row;
+      prev = row;
+      continue;
+    }
+    const dKm = row.distanceKm - anchor.distanceKm;
+    const dFuel = anchor.fuelL - row.fuelL;
+    // 3) Δ거리 <= 0 (트립 리셋·주행거리 역전) → 기준점만 갱신
+    if (dKm <= 0) {
+      skipped.reset.push({ ts: row.ts, fromTs: anchor.ts, reason: 'distance', dKm });
+      anchor = row;
+      prev = row;
+      continue;
+    }
+    // 4) 짧은 구간 → '누적 중' (기준점 유지, 다음 유효 행까지 합산)
+    if (dKm < minDistanceKm || dFuel < minFuelL) {
+      skipped.short.push({ ts: row.ts, fromTs: anchor.ts, dKm, dFuel });
+      prev = row;
+      continue;
+    }
+    const kmPerL = dKm / dFuel;
+    // 5) 비정상 극단치 → '이상치' 제외, 새 기준점
+    if (kmPerL < minKmPerL || kmPerL > maxKmPerL) {
+      skipped.anomaly.push({ ts: row.ts, fromTs: anchor.ts, dKm, dFuel, kmPerL });
+      anchor = row;
+      prev = row;
+      continue;
+    }
+    segments.push({
+      fromTs: anchor.ts,
+      toTs: row.ts,
+      ts: row.ts,
+      distanceKm: dKm,
+      fuelL: dFuel,
+      kmPerL,
+      source: row.source
+    });
+    anchor = row;
+    prev = row;
+  }
+
+  const totalDistanceKm = segments.reduce((sum, s) => sum + s.distanceKm, 0);
+  const totalFuelL = segments.reduce((sum, s) => sum + s.fuelL, 0);
+  const weightedAvgKmPerL = totalFuelL > 0 ? totalDistanceKm / totalFuelL : null;
+  const latest = segments.length ? segments[segments.length - 1] : null;
+  const recent = segments.slice(-recentCount).reverse();
+
+  return {
+    segments,
+    recent,
+    latest,
+    segmentCount: segments.length,
+    totalDistanceKm,
+    totalFuelL,
+    weightedAvgKmPerL,
+    latestKmPerL: latest ? latest.kmPerL : null,
+    skipped,
+    counts: {
+      short: skipped.short.length,
+      refuel: skipped.refuel.length,
+      reset: skipped.reset.length,
+      anomaly: skipped.anomaly.length
+    },
+    rowCount: rows.length,
+    invalidCount,
+    thresholds: { minDistanceKm, minFuelL, minKmPerL, maxKmPerL, recentCount }
+  };
+}
+
 /**
  * Parse MM-DD into { month, day }.
  */

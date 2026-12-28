@@ -1327,3 +1327,29 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   white-space: nowrap;
 }
 @media (min-width: 520px) { .r4-metric-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+
+/* v21: 트립별 구간연비 (OBD 탭) — 기존 metric-cell · record-item 톤, 0 이모지 */
+.trip-mpg-summary { margin-bottom: 8px; }
+.trip-mpg-unit { font-size: 10.5px; font-weight: 500; color: var(--text-dim); letter-spacing: 0; }
+.trip-mpg-cell-sub { margin-top: 3px; font-size: 10.5px; line-height: 1.3; color: var(--text-dim); overflow-wrap: anywhere; }
+.trip-mpg-list { display: flex; flex-direction: column; gap: 6px; }
+.trip-mpg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 9px 12px;
+  min-width: 0;
+}
+.trip-mpg-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.trip-mpg-row-ts { font-size: 12px; font-weight: 600; color: var(--text); }
+.trip-mpg-row-delta { font-size: 10.5px; color: var(--text-dim); }
+.trip-mpg-row-val { flex: 0 0 auto; font-size: 15px; font-weight: 600; color: var(--text); white-space: nowrap; }
+.trip-mpg-row-val .trip-mpg-unit { margin-left: 1px; }
+.trip-mpg-caption { margin-top: 8px; font-size: 10.5px; line-height: 1.35; color: var(--text-mute); }
+
+/* v21: 기록 모달 — 주행거리 자동 프리필 힌트 (1줄, 조용히) */
+.field-auto-hint { display: block; margin-top: -3px; font-size: 10px; line-height: 1.25; color: var(--text-mute); letter-spacing: 0.01em; }

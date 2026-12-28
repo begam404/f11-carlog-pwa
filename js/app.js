@@ -13,6 +13,7 @@ import {
   computeFuelMetrics,
   previewFuelEntry,
   findLatestTripFuelHint,
+  computeTripFuelEfficiency,
   computeCycleStatuses,
   computeSpendSummary,
   collectCategories,
@@ -63,7 +64,7 @@ import { QrTripCollector, createQrScanner, decodeQrFromImageFile, formatVideoDia
 
 const $ = (id) => document.getElementById(id);
 /** 화면에 표시하는 앱 버전 (sw.js CACHE_NAME·index.html ?v= 와 같이 올린다) */
-const APP_VERSION = 'v20';
+const APP_VERSION = 'v21';
 
 const state = {
   settings: {
@@ -1711,10 +1712,71 @@ function renderR4SnapshotCard_() {
   `;
 }
 
+/* --- v21: 트립별 구간연비 (OBD스캔 odometer_km/trip_km + fuel_l, 0 이모지·기존 card/metric-grid 톤) --- */
+function fmtTripQty_(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '-';
+  return formatNumber(v, Math.abs(v - Math.round(v)) < 1e-9 ? 0 : 1);
+}
+
+function fmtTripMpg_(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n.toFixed(1) : '-';
+}
+
+function renderTripMpgCard_() {
+  const body = $('tripMpgBody');
+  const meta = $('tripMpgMeta');
+  if (!body) return;
+  const res = computeTripFuelEfficiency(state.obdScans || []);
+  if (meta) meta.textContent = res.segmentCount ? `유효 ${res.segmentCount}구간` : '0구간';
+  const caption = '<div class="field-hint trip-mpg-caption">탱크 잔량(정수 L) 기준 추정치 · 30km/2L 이상 구간</div>';
+  if (!res.segmentCount) {
+    body.innerHTML = `
+      <div class="empty-state">구간연비를 계산할 주행요약이 아직 없습니다.</div>
+      ${caption}
+    `;
+    return;
+  }
+  const latest = res.latest;
+  const rowsHtml = res.recent.map((s) => `
+    <div class="trip-mpg-row">
+      <div class="trip-mpg-row-main">
+        <div class="trip-mpg-row-ts num">${esc(shortKst_(s.ts))}</div>
+        <div class="trip-mpg-row-delta num">+${fmtTripQty_(s.distanceKm)} km / -${fmtTripQty_(s.fuelL)} L</div>
+      </div>
+      <div class="trip-mpg-row-val num">${fmtTripMpg_(s.kmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
+    </div>
+  `).join('');
+  const skippedParts = [];
+  if (res.counts.short) skippedParts.push(`누적 중 ${res.counts.short}건`);
+  if (res.counts.refuel) skippedParts.push(`주유 감지 ${res.counts.refuel}건`);
+  if (res.counts.anomaly) skippedParts.push(`이상치 제외 ${res.counts.anomaly}건`);
+  if (res.counts.reset) skippedParts.push(`기준 재설정 ${res.counts.reset}건`);
+  body.innerHTML = `
+    <div class="metric-grid trip-mpg-summary">
+      <div class="metric-cell">
+        <div class="m-label">최근 구간</div>
+        <div class="m-val">${fmtTripMpg_(latest.kmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
+        <div class="trip-mpg-cell-sub num">${esc(shortKst_(latest.ts))} · +${fmtTripQty_(latest.distanceKm)} km / -${fmtTripQty_(latest.fuelL)} L</div>
+      </div>
+      <div class="metric-cell">
+        <div class="m-label">가중 평균 (Σkm / ΣL)</div>
+        <div class="m-val">${fmtTripMpg_(res.weightedAvgKmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
+        <div class="trip-mpg-cell-sub num">${res.segmentCount}구간 · ${fmtTripQty_(res.totalDistanceKm)} km / ${fmtTripQty_(res.totalFuelL)} L</div>
+      </div>
+    </div>
+    <div class="trip-mpg-list">${rowsHtml}</div>
+    ${skippedParts.length ? `<div class="analysis-noise num">${esc(skippedParts.join(' · '))}</div>` : ''}
+    ${caption}
+  `;
+}
+
 function renderTabObd() {
   renderObdAnalysisSummary();
   renderObdResult(state.lastScan);
   renderR4SnapshotCard_();
+  renderTripMpgCard_();
   $('obdHistoryCount').textContent = `${state.obdScans.length}건`;
   const list = [...state.obdScans].sort((a, b) => scanStamp_(b).localeCompare(scanStamp_(a)));
   const shown = list.slice(0, 20);
@@ -3121,8 +3183,18 @@ function switchTab(tabName) {
 
 // --- Modals ---
 
+/** v21: 신규 기록 모달의 주행거리 자동 프리필 값 — 현재 총 주행거리 또는 기록·OBD의 최신 양수 최대값 */
+function resolveOdoPrefill_() {
+  const cur = Math.round(toNumberOrNull(state.settings.currentOdometerKm) || 0);
+  const detected = Math.round(toNumberOrNull(detectMaxOdometer(state.records, state.obdScans, cur)) || 0);
+  const km = Math.max(cur, detected);
+  return km > 0 ? km : null;
+}
+
 function openRecordModal(existing = null) {
   const isEdit = Boolean(existing);
+  // v21: 신규 작성에만 최신 주행거리 자동 프리필. 기존 기록 수정 시에는 절대 덮어쓰지 않는다.
+  const odoPrefill = isEdit ? null : resolveOdoPrefill_();
   const cats = collectCategories(DEFAULT_CATEGORIES, state.records);
   const rec = existing || {
     date: todayLocalStr(),
@@ -3130,7 +3202,7 @@ function openRecordModal(existing = null) {
     part_code: '',
     title: '',
     amount: '',
-    odometer_km: state.settings.currentOdometerKm || '',
+    odometer_km: odoPrefill !== null ? odoPrefill : '',
     liters: '',
     unit_price: state.fuelMetrics?.summary?.latestPrice || '',
     after_pct: 100,
@@ -3178,8 +3250,9 @@ function openRecordModal(existing = null) {
           <input type="number" id="fAmount" min="0" step="1" value="${rec.amount === '' || rec.amount === null ? '' : esc(rec.amount)}" required>
         </div>
         <div class="field">
-          <label>주행거리 (km · 모르면 비움)</label>
+          <label for="fOdo">주행거리 (km · 모르면 비움)</label>
           <input type="number" id="fOdo" min="0" step="1" value="${rec.odometer_km ? esc(rec.odometer_km) : ''}" placeholder="비우면 누락 처리">
+          <div id="fOdoAutoHint" class="field-auto-hint${odoPrefill !== null ? '' : ' hidden'}">최신 OBD/주행거리 자동 입력</div>
         </div>
       </div>
 
@@ -3236,6 +3309,17 @@ function openRecordModal(existing = null) {
       </div>
     </form>
   `);
+
+  // v21: 자동 프리필 힌트 — 신규 작성에서 값이 프리필 값 그대로일 때만 조용히 표시(사용자가 고치거나 지우면 숨김)
+  const updateOdoPrefillHint_ = () => {
+    const hint = $('fOdoAutoHint');
+    if (!hint) return;
+    const odoInput = $('fOdo');
+    const same = !isEdit && odoPrefill !== null && odoInput && String(odoInput.value).trim() === String(odoPrefill);
+    hint.classList.toggle('hidden', !same);
+  };
+  if ($('fOdo')) $('fOdo').addEventListener('input', updateOdoPrefillHint_);
+  updateOdoPrefillHint_();
 
   const updateFuelVisibility = () => {
     const isCustom = $('fCategory').value === '__custom__';
@@ -4458,7 +4542,7 @@ async function boot() {
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=20').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=21').catch(() => {});
   }
 
   await applyLatestObdOdometer_();
