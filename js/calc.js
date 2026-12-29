@@ -2,6 +2,8 @@ import { RULE_TYPES, VEHICLE_DEFAULTS } from './config.js';
 
 const MS_PER_DAY = 86400000;
 const AVG_DAYS_PER_MONTH = 30.4375;
+/** v26: FIXED_ANNUAL 고정일 직전 이 기간(일) 안의 완료는 '다음 회차 조기 완료'로 인정한다 */
+export const FIXED_ANNUAL_EARLY_WINDOW_DAYS = 90;
 
 export function toNumberOrNull(v) {
   if (v === null || v === undefined || v === '') return null;
@@ -827,11 +829,28 @@ export function computeCycleStatuses(
       if (md) {
         const y = today.getFullYear();
         let targetYear = y;
-        // If paid/completed in year `y` (even early, e.g., Jan 16 for Jan 31),
-        // the next fixed deadline is ALWAYS next year's MM-DD.
         const lastYear = lastDate ? Number(lastDate.slice(0, 4)) : null;
-        if (lastYear !== null && lastYear >= y) {
-          targetYear = y + 1;
+        if (lastDate && lastYear !== null) {
+          // v26: 고정일 직전(90일 이내)에 미리 완료한 경우 그 회차를 이미 마친 것으로 보고 다음 기한을 1년 뒤로 넘긴다.
+          //   예) 01-31 항목을 2026-12-29 완료 → 2027-01-31 회차 조기 납부로 보아 다음 기한 2028-01-31(ok).
+          //   고정일에서 90일 넘게 떨어진 완료(예: 6월 중순 완료)는 조기 완료가 아니므로 다음 고정일을 그대로 기한으로 둔다.
+          const last = parseLocalDate(lastDate);
+          if (last) {
+            const lastMonth = last.getMonth() + 1;
+            const lastDay = last.getDate();
+            const fixedYearAfterLast = (lastMonth < md.month || (lastMonth === md.month && lastDay <= md.day))
+              ? last.getFullYear()
+              : last.getFullYear() + 1;
+            const fixedAfterLast = makeDateStr(fixedYearAfterLast, md.month, md.day);
+            const gapToFixed = diffDays(lastDate, fixedAfterLast);
+            if (gapToFixed !== null && gapToFixed >= 0 && gapToFixed <= FIXED_ANNUAL_EARLY_WINDOW_DAYS) {
+              targetYear = fixedYearAfterLast + 1;
+            } else {
+              targetYear = fixedYearAfterLast;
+            }
+          } else if (lastYear >= y) {
+            targetYear = y + 1;
+          }
         }
         const baseDue = makeDateStr(targetYear, md.month, md.day);
         res.nextDueDate = snoozeDays ? addDaysStr(baseDue, snoozeDays) : baseDue;

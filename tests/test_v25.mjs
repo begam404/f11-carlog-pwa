@@ -141,15 +141,18 @@ test('B1. 2탭 라벨 — `할 일` (1탭 `홈`과 중복되는 `홈·할 일` �
 /* -------------------------------------------------------------------------- */
 /* C. 버전 범프                                                                */
 /* -------------------------------------------------------------------------- */
-test('C1. v25 버전 범프 일관성 — sw.js · index.html · app.js · package.json', () => {
-  assert.ok(SW_JS.includes("const CACHE_NAME = 'f11-carlog-v25';"));
-  assert.ok(!SW_JS.includes('f11-carlog-v24'));
-  assert.equal((INDEX_HTML.match(/\?v=25/g) || []).length, 4, 'index.html ?v=25 는 4곳');
-  assert.ok(!INDEX_HTML.includes('?v=24'));
-  assert.ok(APP_JS.includes("const APP_VERSION = 'v25';"));
-  assert.ok(APP_JS.includes("./sw.js?v=25"));
-  assert.ok(!APP_JS.includes('./sw.js?v=24'));
-  assert.equal(PKG.version, '25.0.0');
+test('C1. 버전 범프 일관성 — sw.js · index.html · app.js · package.json (v25 이상, 현재 버전 동일)', () => {
+  // v26+: 릴리스마다 버전이 올라가므로 v25 이상인지 + 파일 간 버전이 모두 같은지만 확인한다(현재 버전 고정은 최신 릴리스 테스트가 한다)
+  const cache = SW_JS.match(/const CACHE_NAME = 'f11-carlog-v(\d+)';/);
+  assert.ok(cache, 'sw.js CACHE_NAME 형식');
+  const ver = Number(cache[1]);
+  assert.ok(ver >= 25, `버전이 v25 이상이어야 한다: v${ver}`);
+  assert.equal((INDEX_HTML.match(new RegExp(`\\?v=${ver}`, 'g')) || []).length, 4, `index.html ?v=${ver} 는 4곳`);
+  assert.ok(APP_JS.includes(`const APP_VERSION = 'v${ver}';`));
+  assert.ok(APP_JS.includes(`./sw.js?v=${ver}`));
+  assert.ok(!INDEX_HTML.includes(`?v=${ver - 1}`));
+  assert.ok(!APP_JS.includes(`./sw.js?v=${ver - 1}`));
+  assert.equal(PKG.version, `${ver}.0.0`);
   assert.ok(PKG.scripts.test.includes('tests/test_v25.mjs'));
 });
 
