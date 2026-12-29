@@ -60,6 +60,7 @@ import {
   saveSnapshotPart,
   listOutbox,
   addOutboxItem,
+  removeOutboxItem,
   clearAllLocalData,
   upsertQrTrip,
   listQrTrips,
@@ -73,7 +74,7 @@ import { QrTripCollector, createQrScanner, decodeQrFromImageFile, formatVideoDia
 
 const $ = (id) => document.getElementById(id);
 /** 화면에 표시하는 앱 버전 (sw.js CACHE_NAME·index.html ?v= 와 같이 올린다) */
-const APP_VERSION = 'v24';
+const APP_VERSION = 'v25';
 
 const state = {
   settings: {
@@ -2543,8 +2544,31 @@ function flushOutboxTracked_(options = {}) {
   return flushOutbox(state.settings, onSyncProgress, { onItemResult: onOutboxItemResult_, ...options });
 }
 
-function enqueueTracked_(action, payload, txId, onProgress = onSyncProgress) {
-  return enqueueAction(state.settings, action, payload, txId, onProgress, { onItemResult: onOutboxItemResult_ });
+function enqueueTracked_(action, payload, txId, onProgress = onSyncProgress, extraOptions = {}) {
+  return enqueueAction(state.settings, action, payload, txId, onProgress, { onItemResult: onOutboxItemResult_, ...extraOptions });
+}
+
+/**
+ * v25: 저장 직후 시트 동기화(네트워크 flush)를 백그라운드로 돌린다.
+ * - 호출 시점에 UI(모달 닫기·렌더·토스트)는 이미 로컬 저장 결과로 갱신돼 있다.
+ * - 아웃박스에 적재된 변이는 실패·오프라인에서도 보존되며 기존 자동 재시도·배너·대기 건수로 정합성을 유지한다.
+ * - 성공 시 doneLabel 토스트, fatal/실패·대기 시에는 오류·대기 토스트로 명확히 구분 안내한다.
+ */
+function syncAfterSaveInBackground_(doneLabel = '') {
+  flushOutboxTracked_()
+    .then(async (res) => {
+      state.pendingCount = res.remaining ?? (await listOutbox()).length;
+      updateSyncPill();
+      if (!isGasConfigured(state.settings)) return;
+      if (res.failed > 0) {
+        showToast('로컬 저장됨 · 시트 동기화 실패 — 설정·재전송 확인 필요', 3200);
+      } else if (res.remaining > 0) {
+        showToast(`로컬 저장됨 · 시트 동기화 대기 ${res.remaining}건`, 3200);
+      } else if (doneLabel) {
+        showToast(doneLabel);
+      }
+    })
+    .catch(() => { updateSyncPill(); });
 }
 
 /** QR 복원 trip -> 로컬 OBD 이력용 행. v20: odometer_km 는 유효 양수만 보존(없으면 null), scanned_at "" 은 그대로 두고 표시만 '시각 미기록'. */
@@ -3747,8 +3771,24 @@ function openCheckModal(cycleItem) {
     </form>
   `);
 
-  $('checkForm').addEventListener('submit', async (e) => {
+  const checkForm = $('checkForm');
+  const checkFormBtn = checkForm.querySelector('button[type="submit"]');
+  checkForm.addEventListener('submit', async (e) => {
     e.preventDefault();
+    // v25: 제출 즉시 잠금 — 응답 대기 중 더블탭·재제출로 서로 다른 tx_id 가 2건 생기는 것 방지
+    if (checkForm.dataset.submitting === '1') return;
+    checkForm.dataset.submitting = '1';
+    const resetSubmitBtn = () => {
+      delete checkForm.dataset.submitting;
+      if (checkFormBtn) {
+        checkFormBtn.disabled = false;
+        checkFormBtn.textContent = '기록 저장 + 다음 주기 재계산';
+      }
+    };
+    if (checkFormBtn) {
+      checkFormBtn.disabled = true;
+      checkFormBtn.textContent = '저장 중…'; // 탭 즉시(0ms) 시각 피드백
+    }
     const now = new Date().toISOString();
     const txId = generateUuid();
     const km = toNumberOrNull($('cKm').value);
@@ -3774,34 +3814,77 @@ function openCheckModal(cycleItem) {
       updated_at: now,
       deleted_at: ''
     };
-    state.records.push(rec);
 
     const cyc = state.cycles.find((c) => c.part_code === cycleItem.part_code);
+    const prevCyc = cyc ? { last_date: cyc.last_date, last_km: cyc.last_km, updated_at: cyc.updated_at } : null;
+    const prevOdo = { km: state.settings.currentOdometerKm, at: state.settings.odoUpdatedAt };
+    const odoMoved = Boolean(rec.odometer_km && rec.odometer_km > state.settings.currentOdometerKm);
+
+    state.records.push(rec);
     if (cyc) {
       cyc.last_date = date;
       if (rec.odometer_km) cyc.last_km = rec.odometer_km;
       cyc.updated_at = now;
     }
-
-    if (rec.odometer_km && rec.odometer_km > state.settings.currentOdometerKm) {
+    if (odoMoved) {
       state.settings.currentOdometerKm = rec.odometer_km;
       state.settings.odoUpdatedAt = date || todayLocalStr();
-      await setSetting(STORAGE_KEYS.CURRENT_ODO_KM, rec.odometer_km);
-      await setSetting(STORAGE_KEYS.ODO_UPDATED_AT, state.settings.odoUpdatedAt);
     }
 
-    await saveSnapshotPart('records', state.records);
-    await saveSnapshotPart('cycles', state.cycles);
-    const syncRes = await enqueueTracked_(
-      'check_maintenance',
-      { record: rec, part_code: cycleItem.part_code, last_date: date, last_km: rec.odometer_km },
-      txId,
-      onSyncProgress
-    );
-    state.pendingCount = syncRes.remaining ?? (await listOutbox()).length;
+    let queued = null;
+    try {
+      if (odoMoved) {
+        await setSetting(STORAGE_KEYS.CURRENT_ODO_KM, rec.odometer_km);
+        await setSetting(STORAGE_KEYS.ODO_UPDATED_AT, state.settings.odoUpdatedAt);
+      }
+      await saveSnapshotPart('records', state.records);
+      await saveSnapshotPart('cycles', state.cycles);
+      // v25: 시트 네트워크 왕복을 기다리지 않고 아웃박스 적재까지만 확인한다(deferFlush).
+      //   적재된 check_maintenance 는 tx_id 멱등이라 백그라운드 전송·재시도에도 중복 기록이 생기지 않는다.
+      queued = await enqueueTracked_(
+        'check_maintenance',
+        { record: rec, part_code: cycleItem.part_code, last_date: date, last_km: rec.odometer_km },
+        txId,
+        onSyncProgress,
+        { deferFlush: true }
+      );
+    } catch {
+      // v25: 로컬 저장·대기열 적재 실패 — 기록만 남고 사이클·아웃박스가 어긋나지 않게 되돌리고 모달을 유지한다
+      const idx = state.records.indexOf(rec);
+      if (idx >= 0) state.records.splice(idx, 1);
+      if (cyc && prevCyc) {
+        cyc.last_date = prevCyc.last_date;
+        cyc.last_km = prevCyc.last_km;
+        cyc.updated_at = prevCyc.updated_at;
+      }
+      state.settings.currentOdometerKm = prevOdo.km;
+      state.settings.odoUpdatedAt = prevOdo.at;
+      if (odoMoved) {
+        try {
+          await setSetting(STORAGE_KEYS.CURRENT_ODO_KM, prevOdo.km);
+          await setSetting(STORAGE_KEYS.ODO_UPDATED_AT, prevOdo.at || '');
+        } catch { /* noop */ }
+      }
+      try { await removeOutboxItem(txId); } catch { /* noop */ }
+      try {
+        await saveSnapshotPart('records', state.records);
+        await saveSnapshotPart('cycles', state.cycles);
+      } catch { /* noop */ }
+      resetSubmitBtn();
+      showToast('저장 실패 — 다시 시도해 주세요');
+      return;
+    }
+
+    state.pendingCount = queued.remaining ?? state.pendingCount;
     closeModal();
     renderAll();
-    showToast(`${cycleItem.name} 완료 · 다음 주기 갱신됨`);
+    updateSyncPill();
+    // v25: 즉시 반영된 것은 로컬 저장분임을 정직하게 안내하고, 시트 반영은 백그라운드 완료 후 따로 알린다
+    const willSync = isGasConfigured(state.settings) && isOnline_();
+    showToast(willSync
+      ? `${cycleItem.name} 완료 · 로컬 저장됨 · 시트 동기화 중`
+      : `${cycleItem.name} 완료 · 로컬 저장됨`);
+    if (willSync) syncAfterSaveInBackground_(`${cycleItem.name} 완료 · 시트 반영 완료`);
   });
 }
 
@@ -4796,7 +4879,7 @@ async function boot() {
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=24').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=25').catch(() => {});
   }
 
   await applyLatestObdOdometer_();

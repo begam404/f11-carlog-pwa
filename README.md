@@ -4,7 +4,7 @@
 > 차량번호·VIN·Google Apps Script API 토큰은 저장소에 포함하지 않고 앱 내 **⚙ 설정**(로컬 기기)에서만 입력합니다.
 
 - **핵심 구성**:
-  1. `index.html` — 4탭 모바일 PWA (`홈`(주유·연비·유가) / `홈·할 일` / `교환주기·리콜` / `OBD 스캔`)
+  1. `index.html` — 4탭 모바일 PWA (`홈`(주유·연비·유가) / `할 일` / `교환주기·리콜` / `OBD 스캔`)
   2. `probe.html` — 0단계 **1분 실차 OBD 프로브** (읽기 전용 안전 스윕, `ATCEA` 및 실차 DID 응답 JSON 추출)
   3. `gas/Code.gs` — Google Sheets 4탭 ↔ Apps Script Web App API (`LockService`, 토큰 인증, `tx_id` 멱등성)
   4. `tests/verify.html` — 연비 보정식·교환주기 규칙·OBD/UDS 디코더 브라우저 단위 테스트
@@ -55,7 +55,7 @@ MOST2-LIVE와 Vgate 등 외부 스캐너는 BMW 테스터 주소 `0x6F1`을 공�
 - **v21 기록 모달 주행거리 자동 프리필**: `+ 기록` 새 기록(주유 포함) 모달을 열 때 현재 총 주행거리 또는 `detectMaxOdometer()` 최신 양수값을 주행거리 입력에 미리 채우고, 1줄 힌트(`최신 OBD/주행거리 자동 입력`)를 표시합니다. 사용자가 직접 고치거나 지우면 힌트가 사라지며, 기존 기록 수정 시에는 절대 덮어쓰지 않습니다.
 - **시각 규약(UTC / ISO `Z`, C 인코더 `gmtime_r`)**: `tx_id`의 `nbt_YYYYMMDD_HHMMSS_pid`는 UTC 벽시계 그대로다(예: `2026-12-25T08:30:15Z` → `nbt_20261225_083015_412`, KST +9시간 변환 없음). `scanned_at`은 UTC ISO 8601 `Z`(`YYYY-MM-DDTHH:MM:SSZ`, 밀리초 없음)로 복원하며 `scanned_epoch_s===0`·bit25=0 은 `""` 결측을 보존한다.
 - V14-M(73×73) 알파벳숫자 용량 528자 기준: `F11:1:` 접두 6자 제외 Base45 522자 → 프레임 348B → 실효 payload 332B/페이지. (용량 계산상 페이지당 15건은 이론치 — 실제 C 인코더 `page cap = 6`.)
-- 단위 테스트: `npm test` (= `node --test tests/test_qr_codec.mjs tests/test_reports.mjs tests/test_trip_mpg.mjs tests/test_v22.mjs tests/test_v24.mjs`, 외부 의존성 0). 벡터는 `tests/qr_vectors.json`·`tests/f11qr_v2_vectors.json` + 교차 기준 벡터(`tests/test_v24.mjs`).
+- 단위 테스트: `npm test` (= `node --test tests/test_qr_codec.mjs tests/test_reports.mjs tests/test_trip_mpg.mjs tests/test_v22.mjs tests/test_v24.mjs tests/test_v25.mjs`, 외부 의존성 0). 벡터는 `tests/qr_vectors.json`·`tests/f11qr_v2_vectors.json` + 교차 기준 벡터(`tests/test_v24.mjs`).
 
 ## 5. 부분주유 연비 보정식
 - 탱크 용량: **67L** 실측 만충 기준 (공칭 70L · 설정에서 변경 가능) — v22 부터 앱 레이어 `VEHICLE_DEFAULTS.tankCapacityL = 67`, 주유 잔량 제안(`findLatestTripFuelHint`)·UI 표시 기본값도 67L. 단 **F11QR v1/v2 공용 와이어 계약(`F11QR_V1.md` / `V2.md`)의 복원 파생 `fuel_pct` 는 공칭 70L 기준(`F11QR_FUEL_TANK_L = 70`, `clamp(fuel_l / 70 × 100)`) 그대로 유지**(하위호환 · 공용 벡터 7/7 일치)
@@ -66,8 +66,9 @@ MOST2-LIVE와 Vgate 등 외부 스캐너는 BMW 테스터 주소 `0x6F1`을 공�
 - v18: 1탭 **유지비 리포트** 카드 — 최근 12개월 월별 누적 막대(주유 / 정비·수리 / 통행료·기타), 총·유류·유지 원/km, 향후 6개월 예상 유지비(교환주기 urgent·upcoming × 최근 실지불액).
 - v19: **QR 카메라 렌즈 자동 우회·수동 전환** — 마지막으로 정상 재생된 카메라 `deviceId` 를 `localStorage`(`f11_qr_camera_device_id`·`f11_qr_camera_label`)에 저장해 `start()` 때 가장 먼저 시도하고, 0×0 또는 검은 화면(32×32 luma 표본 2회 연속 `maxLuma<8 && avgLuma<3`, ~350ms 간격)이면 `enumerateDevices()` 의 다른 렌즈(후면 후보 우선 → 나머지 videoinput)를 `{ deviceId: { exact } }` 로 차례로 시도합니다. QR 스캔 모달 비디오 아래 **[렌즈 전환]** 버튼(다음 렌즈 순환)·`#qrCamSelect`(렌즈 2개 이상일 때)·`v19 · 렌즈 n/N · 후면 2` 상태 표시를 추가했습니다.
 
-## 6. 현재 동기화·연계 상태 (2026-12-28)
+## 6. 현재 동기화·연계 상태 (2026-12-29)
 
+- **v25 (로컬 브랜치 `feat/v25-nav-icon-and-done-speed`, 프리뷰 승인 전)**: ① 1탭 `홈` 집 아이콘 SVG 좌우 대칭 지붕(`M3 11l9-8 9 8`) — v22 집 SVG 에서 왼쪽 지붕 경사가 빠져 꼭지가 잘린 것처럼 보이던 결함 수정(1.5px 선형 SVG·이모지 0) ② 2탭 라벨 `홈·할 일` → `할 일` (1탭 `홈`과 중복 해소) ③ `완료` 체크 모달 제출 즉시 반응 — 제출 잠금(`disabled`+`저장 중…` 0ms 피드백·중복 `tx_id` 방지), 로컬 저장+아웃박스 적재(`deferFlush`) 후 즉시 모달 닫기·렌더·토스트(`로컬 저장됨 · 시트 동기화 중`), GAS 네트워크 flush 는 백그라운드(성공 시 `시트 반영 완료` / fatal·대기 시 오류·대기 토스트+기존 배너·대기 건수), 로컬 저장 실패 시 메모리·저장소 롤백 후 모달 유지·오류 표시, `sw.js` 캐시 `f11-carlog-v25`·`?v=25`.
 - **v24 (로컬 브랜치 `feat/v24-bit20-trip-fuel`, 프리뷰 승인 전)**: `F11QR v2` **bit 20 `trip_fuel_l`** (odometer 바로 뒤, uvarint ×100, 유효 raw 1..20000, 예약 마스크 `0xFFE00000`), `OBD스캔` 템플릿 **73열**(`vtg_wear` 바로 뒤 `trip_fuel_l`; `gas/Code.gs`·`SHEET_SCHEMA.md` 만 갱신, 라이브 시트/스크립트 무변경, 72열 템플릿은 `migrateObdHeaders_` 가 `trip_fuel_l` 한 열만 자동 보충), **정밀 트립 연비**(`computeTripFuelEfficiency` — 유효한 `trip_fuel_l`≥0.05L + `trip_km`≥1km 이면 `trip_km / trip_fuel_l` 소수 1자리 우선, 짧은 시내 구간도 즉시 계산; 없으면 기존 탱크 잔량 차분 30km/2L 이상 폴백 그대로), 최신 스캔 이력·트립별 구간연비 카드·R4 스냅샷·OBD 상세 모달에 `소모 4.25L` / `트립 연료소모 4.25 L · 14.1 km/L` 작게 표시(0 이모지), `sw.js` 캐시 `f11-carlog-v24`·`?v=24`.
 - **v23**: 주유 잔량 제안 UI 계산만 수정 — QR/서버 계약(`F11QR_FUEL_TANK_L = 70`·공용 벡터)은 그대로 두고, `findLatestTripFuelHint()` 가 유효한 `fuel_l`(0 이상 유한수)이 있으면 설정 탱크(`tankCapacityL`, 기본 67L)로 `clamp(0, 100, fuel_l / tankCapacityL * 100)` 우선 계산, `fuel_l` 이 없을 때만 `fuel_pct` 폴백(음수·비유한수 `fuel_l` 은 무효 처리). `sw.js` 캐시 `f11-carlog-v23`·`?v=23`.
 - **v22 (로컬 브랜치 `feat/v22-home-kpi-report-ux`, 프리뷰 승인 전)**: 1탭 이름·아이콘 `주유·연비` → **`홈`**(집 모양 1.5px 선형 SVG) · 상단 KPI 2×2 재배치(**좌상단 총 주행거리 · 우상단 최근 주유 단가 · 좌하단 평균 연비 · 우하단 최근 연비**) · **유지비 리포트 연 단위**(연도 이전/다음, `2026년 유지비`, 월별 막대·km당 비용·향후 6개월 예상 유지, 종료일이 오늘 이후이고 미래 일자 기록이 있으면 **확정 vs 예정** 금액 분리 `#reportHeadScheduledSplit`) + **전체 보기** 상세 모달(`시작일 ~ 종료일` `input[type=date]` 양 끝 포함·윤년 02-29 포함, 빠른 프리셋 `올해·작년·최근 3개월·전체`, 총 지출·월평균, 카테고리별 합계·비율 막대, 주행거리·km당 유지비, 월별(24개월 초과는 연도별) 지출 — `computeRangeReport`/`renderRangeReportHtml`) · **전체 기록 15건 + `더 보기 (+N건)`** 15건씩 추가(필터·검색 변경 시 15건 리셋, 15건 이하면 버튼 숨김 — `computeRecordPage`) · 3탭 교환주기 **미루기 항목 최하단 정렬**(`sortCyclesWithSnoozeLast`, 임박/교체필요 → 정상 → 미루기) · **눈에 띄는 로그 행 탭/Enter → 해당 OBD 스캔 스냅샷 상세 모달**(`buildNotableLogItems`, 미완료 리콜은 리콜 수정 모달, `>` 꺾쇠·키보드 포커스) · 실측 만충 탱크 **67L** 기본값(앱 config·잔량 제안·설정 폴백 — F11QR 복원 `fuel_pct` 는 공용 계약 70L 유지), `sw.js` 캐시 `f11-carlog-v22`·`?v=22`.

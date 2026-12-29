@@ -905,7 +905,7 @@ export function computeCycleStatuses(
       res.maxPct = Math.max(res.kmPct || 0, res.timePct || 0);
     }
 
-    // Bucket assignment for Tab 2 (홈·할 일)
+    // Bucket assignment for Tab 2 (할 일)
     if (
       res.overdue ||
       res.windowState === 'open' ||

@@ -436,6 +436,13 @@ export async function enqueueMany(settings, actions, onProgress = null, flushOpt
     return { queued: true, synced: false, flushed: 0, remaining, errors: [], uploaded: 0, deduped: 0, failed: 0 };
   }
 
+  // v25: deferFlush — 아웃박스 적재까지만 하고 네트워크 flush 는 호출부가 백그라운드로 따로 돌린다.
+  //   (완료 버튼 등 탭 즉시 반응이 필요한 저장에서 GAS 왕복을 UI 앞에서 기다리지 않기 위함)
+  if (flushOptions && flushOptions.deferFlush) {
+    const remaining = (await listOutbox()).length;
+    return { queued: true, synced: false, deferred: true, flushed: 0, remaining, errors: [], uploaded: 0, deduped: 0, failed: 0 };
+  }
+
   const res = await flushOutbox(settings, onProgress, flushOptions || {});
   return {
     queued: true,
