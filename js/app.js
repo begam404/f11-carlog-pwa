@@ -3737,6 +3737,9 @@ function openRecordModal(existing = null) {
   });
 }
 
+// v25 잔여 P1(닷 검수): IndexedDB 를 쓸 수 없는(비내구성) 환경에서 완료 체크 저장을 거절할 때의 모달·토스트 안내 문구
+const CHECK_STORAGE_UNAVAILABLE_MSG_ = '이 브라우저에서는 안전한 오프라인 저장소를 사용할 수 없어 저장하지 않았어요. 브라우저 저장공간/시크릿 모드를 확인해 주세요.';
+
 function openCheckModal(cycleItem) {
   openModal(`완료 체크 · ${cycleItem.name}`, `
     <form id="checkForm">
@@ -3767,12 +3770,14 @@ function openCheckModal(cycleItem) {
         <label>메모</label>
         <input type="text" id="cMemo" placeholder="오일 브랜드, 부품명 등">
       </div>
+      <div id="checkFormError" class="form-error" role="alert" hidden></div>
       <button type="submit" class="btn emerald full">기록 저장 + 다음 주기 재계산</button>
     </form>
   `);
 
   const checkForm = $('checkForm');
   const checkFormBtn = checkForm.querySelector('button[type="submit"]');
+  const checkFormErr = $('checkFormError');
   checkForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     // v25: 제출 즉시 잠금 — 응답 대기 중 더블탭·재제출로 서로 다른 tx_id 가 2건 생기는 것 방지
@@ -3788,6 +3793,11 @@ function openCheckModal(cycleItem) {
     if (checkFormBtn) {
       checkFormBtn.disabled = true;
       checkFormBtn.textContent = '저장 중…'; // 탭 즉시(0ms) 시각 피드백
+    }
+    // 이전 시도의 실패 안내는 새 시도에서 지운다
+    if (checkFormErr) {
+      checkFormErr.hidden = true;
+      checkFormErr.textContent = '';
     }
     const now = new Date().toISOString();
     const txId = generateUuid();
@@ -3857,9 +3867,20 @@ function openCheckModal(cycleItem) {
         odo: odoMoved ? { km: rec.odometer_km, at: date || todayLocalStr() } : null,
         outboxItem
       });
-    } catch {
+    } catch (err) {
       // 트랜잭션 abort/예외 → IndexedDB 가 전체를 롤백한다(부분 저장 0건). 메모리 상태도 아직 바꾸지 않았다.
       resetSubmitBtn();
+      if (err && err.code === 'STORAGE_UNAVAILABLE') {
+        // v25 잔여 P1(닷 검수): IndexedDB 미지원/열기 실패(비내구성) → 영속 저장을 거절하고 모달·입력 폼을 유지한 채 안내한다.
+        //   비내구성 저장은 새 실행 시 사라지므로 여기서는 성공 안내 문구를 절대 표시하지 않는다.
+        const msg = CHECK_STORAGE_UNAVAILABLE_MSG_;
+        if (checkFormErr) {
+          checkFormErr.textContent = msg;
+          checkFormErr.hidden = false;
+        }
+        showToast(msg, 4200);
+        return;
+      }
       showToast('저장 실패 — 다시 시도해 주세요');
       return;
     }

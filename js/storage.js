@@ -215,6 +215,13 @@ function mirrorSettingsToLocal_(km, at) {
   } catch { /* ignore quota */ }
 }
 
+/** 비내구성(memory fallback) 환경에서 완료 체크 저장을 거절할 때의 오류 — 호출부(모달)가 이 code 로 안내 문구를 구분한다. */
+function storageUnavailableError_() {
+  const err = new Error('STORAGE_UNAVAILABLE: 영속 저장소(IndexedDB)를 사용할 수 없어 완료 체크를 저장하지 않았습니다.');
+  err.code = 'STORAGE_UNAVAILABLE';
+  return err;
+}
+
 /**
  * @param {object} p
  * @param {object} p.record      추가할 기록 객체(tx_id·id 포함)
@@ -228,7 +235,11 @@ function mirrorSettingsToLocal_(km, at) {
 export async function commitMaintenanceCheck({ record, cycle = null, cycleFallback = null, odo = null, outboxItem } = {}) {
   if (!record || !outboxItem) throw new Error('commitMaintenanceCheck: record and outboxItem are required');
   const db = await openDb();
-  if (!db || usingFallback) return commitMaintenanceCheckMemory_({ record, cycle, cycleFallback, odo, outboxItem });
+  if (!db || usingFallback) {
+    // v25 잔여 P1(닷 검수): memory fallback 은 비내구성(새로고침 시 소실)이므로 완료 체크를 "성공"으로 반환하지 않는다.
+    //   IndexedDB 미지원/열기 실패 환경에서는 STORAGE_UNAVAILABLE 로 reject → 모달이 저장 거절을 안내한다.
+    throw storageUnavailableError_();
+  }
 
   return new Promise((resolve, reject) => {
     let tx;
@@ -349,69 +360,6 @@ export async function commitMaintenanceCheck({ record, cycle = null, cycleFallba
       abortWith(err);
     }
   });
-}
-
-/** memory fallback 경로 — 비내구성. 그래도 스테이징 결과를 한 번에 반영해 "전부 아니면 전무" 를 지킨다. */
-function commitMaintenanceCheckMemory_({ record, cycle, cycleFallback, odo, outboxItem }) {
-  const nowIso = new Date().toISOString();
-  const result = { recordAdded: false, cycle: null, odo: null };
-
-  const recRow = memFallback.snapshot.get('records');
-  const curRecords = Array.isArray(recRow && recRow.value) ? recRow.value : [];
-  const txId = String(record.tx_id || '');
-  const id = String(record.id || '');
-  const idx = curRecords.findIndex((r) => (txId && String(r.tx_id || '') === txId) || (id && String(r.id || '') === id));
-  let nextRecords;
-  if (idx >= 0) {
-    nextRecords = curRecords.slice();
-    nextRecords[idx] = { ...curRecords[idx], ...record };
-  } else {
-    nextRecords = [...curRecords, record];
-    result.recordAdded = true;
-  }
-
-  let nextCycles = null;
-  if (cycle && cycle.part_code) {
-    const cycRow = memFallback.snapshot.get('cycles');
-    const curCycles = Array.isArray(cycRow && cycRow.value) ? cycRow.value : [];
-    const cIdx = curCycles.findIndex((c) => String(c.part_code || '') === String(cycle.part_code));
-    if (cIdx >= 0) {
-      const updated = buildCyclePatch_(curCycles[cIdx], cycle, nowIso);
-      nextCycles = curCycles.slice();
-      nextCycles[cIdx] = updated;
-      result.cycle = updated;
-    } else if (cycleFallback && typeof cycleFallback === 'object' && cycleFallback.part_code) {
-      nextCycles = [...curCycles, cycleFallback];
-      result.cycle = cycleFallback;
-    }
-  }
-
-  let odoWrite = null;
-  if (odo && Number.isFinite(Number(odo.km)) && Number(odo.km) > 0) {
-    const km = Math.round(Number(odo.km));
-    const curRow = memFallback.settings.get(STORAGE_KEYS.CURRENT_ODO_KM);
-    const curKm = curRow && curRow.value !== undefined && curRow.value !== null && curRow.value !== '' ? Number(curRow.value) : null;
-    const atRow = memFallback.settings.get(STORAGE_KEYS.ODO_UPDATED_AT);
-    const curAt = atRow && atRow.value !== undefined && atRow.value !== null ? String(atRow.value) : '';
-    if (curKm !== null && Number.isFinite(curKm) && km <= curKm) {
-      result.odo = { km: curKm, at: curAt };
-    } else {
-      const at = odo.at || nowIso;
-      odoWrite = { km, at };
-      result.odo = { km, at };
-    }
-  }
-
-  // --- 스테이징이 끝난 뒤 한 번에 반영 (도중 예외가 나면 아무것도 바뀌지 않는다) ---
-  memFallback.snapshot.set('records', { key: 'records', value: nextRecords, updated_at: nowIso });
-  if (nextCycles) memFallback.snapshot.set('cycles', { key: 'cycles', value: nextCycles, updated_at: nowIso });
-  if (odoWrite) {
-    memFallback.settings.set(STORAGE_KEYS.CURRENT_ODO_KM, { key: STORAGE_KEYS.CURRENT_ODO_KM, value: odoWrite.km });
-    memFallback.settings.set(STORAGE_KEYS.ODO_UPDATED_AT, { key: STORAGE_KEYS.ODO_UPDATED_AT, value: odoWrite.at });
-    mirrorSettingsToLocal_(odoWrite.km, odoWrite.at);
-  }
-  memFallback.outbox.set(outboxItem.tx_id, outboxItem);
-  return Promise.resolve(result);
 }
 
 export async function addOutboxItem(item) {

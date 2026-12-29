@@ -7,9 +7,11 @@
  *  C. 버전 범프 — sw.js v25 · index.html ?v=25 · app.js APP_VERSION v25 · package.json 25.0.0
  *  D. api.js enqueueMany deferFlush — 아웃박스 적재만 하고 네트워크 fetch 0회, 이후 flushOutbox 로 업로드
  *  E. 완료 체크 저장 경로(정적) — 제출 잠금·`저장 중…` 즉시 피드백·단일 트랜잭션 원자 커밋·백그라운드 flush
+ *     + v25 잔여 P1: 비내구성 환경 저장 거절 시 모달 유지·명확한 실패 안내(성공 문구 금지)
  *  F. 회귀 — failed 아웃박스 check_maintenance 항목도 mergeOutboxIntoSnapshot 에서 보존되어 주기 상태에 반영,
  *     시트 사본과 겹치면 중복 없음
  *  G. v25 P1(닷 검수) — 단일 IndexedDB 트랜잭션 원자 커밋(부분 저장 0건) · 동시 다른 갱신(ODO/주기 190000) 보존
+ *     + v25 잔여 P1: IndexedDB 미지원/열기 실패(비내구성) → commitMaintenanceCheck STORAGE_UNAVAILABLE reject · 0/0 유지
  *  H. v25 P2(닷 검수) — flush 진행 중 신규 pending 적재 시 재구동 · failed/401 항목 재시도 금지
  */
 import { test } from 'node:test';
@@ -264,7 +266,7 @@ test('E1. 완료 체크 핸들러 — 제출 즉시 잠금·`저장 중…` 피�
   // 5) 커밋 실패 시 모달 유지·버튼 복구 — 메모리 상태는 커밋 성공(oncomplete) 뒤에만 반영
   assert.ok(fn.includes('저장 실패 — 다시 시도해 주세요'), '실패 에러 표시');
   const commitIdx = fn.indexOf('await commitMaintenanceCheck({');
-  const catchIdx = fn.indexOf('} catch {', commitIdx);
+  const catchIdx = fn.indexOf('} catch (err) {', commitIdx);
   const successIdx = fn.indexOf('커밋 성공(oncomplete) 뒤', catchIdx);
   assert.ok(catchIdx > commitIdx && successIdx > catchIdx);
   const catchBlock = fn.slice(catchIdx, successIdx);
@@ -279,6 +281,43 @@ test('E1. 완료 체크 핸들러 — 제출 즉시 잠금·`저장 중…` 피�
   assert.ok(STORAGE_JS.includes('tx.oncomplete'), 'tx.oncomplete 기준 resolve');
   assert.ok(STORAGE_JS.includes('tx.onabort'), 'tx.onabort 기준 reject');
   assert.ok(STORAGE_JS.includes('비내구성'), 'memory fallback 비내구성 명시');
+});
+
+/* -------------------------------------------------------------------------- */
+/* E-2. v25 잔여 P1(닷 검수) — 비내구성 저장 거절 안내(정적)                      */
+/* -------------------------------------------------------------------------- */
+test('E2. v25 잔여 P1 — STORAGE_UNAVAILABLE 시 모달·폼 유지·버튼 복구·모달 내+토스트 명확한 안내(성공 문구 금지)', () => {
+  const start = APP_JS.indexOf('function openCheckModal(');
+  const end = APP_JS.indexOf('function openCycleModal(', start);
+  const fn = APP_JS.slice(start, end);
+  // 1) 모달 안 실패 안내 영역(role=alert)과 명확한 안내 문구
+  assert.ok(fn.includes('id="checkFormError"'), '모달 내 실패 안내 영역');
+  assert.ok(fn.includes('role="alert"'), '접근성 role=alert');
+  assert.ok(fn.includes('checkFormErr.hidden = true'), '새 시도에서 이전 안내 지움');
+  assert.ok(APP_JS.includes("'이 브라우저에서는 안전한 오프라인 저장소를 사용할 수 없어 저장하지 않았어요. 브라우저 저장공간/시크릿 모드를 확인해 주세요.'"), '명확한 실패 안내 문구');
+  assert.ok(fn.includes('CHECK_STORAGE_UNAVAILABLE_MSG_'), '상수 사용');
+  // 2) catch 블록: STORAGE_UNAVAILABLE 를 일반 저장 실패와 구분
+  const commitIdx = fn.indexOf('await commitMaintenanceCheck({');
+  const catchIdx = fn.indexOf('} catch (err)', commitIdx);
+  const successIdx = fn.indexOf('커밋 성공(oncomplete) 뒤', catchIdx);
+  assert.ok(commitIdx > 0 && catchIdx > commitIdx && successIdx > catchIdx);
+  const catchBlock = fn.slice(catchIdx, successIdx);
+  assert.ok(catchBlock.includes("err.code === 'STORAGE_UNAVAILABLE'"), 'STORAGE_UNAVAILABLE 분기');
+  assert.ok(catchBlock.slice(0, catchBlock.indexOf('STORAGE_UNAVAILABLE')).includes('resetSubmitBtn()'), '버튼 다시 활성화');
+  const branch = catchBlock.slice(catchBlock.indexOf("err.code === 'STORAGE_UNAVAILABLE'"), catchBlock.indexOf("showToast('저장 실패"));
+  assert.ok(branch.includes('checkFormErr.textContent = msg') && branch.includes('checkFormErr.hidden = false'), '모달 내 안내 표시');
+  assert.ok(branch.includes('showToast(msg'), '토스트 안내');
+  assert.ok(!branch.includes('closeModal('), '모달을 닫지 않는다');
+  assert.ok(!branch.includes('로컬 저장됨') && !branch.includes('로컬 저장 완료'), '비내구성 실패에 성공 문구 금지');
+  assert.ok(branch.includes('return;'), '성공 경로로 진행하지 않는다');
+  assert.ok(!branch.includes('state.records'), '메모리 상태에 기록을 넣지 않는다');
+  // 3) 성공 토스트('로컬 저장됨')는 커밋 성공(oncomplete) 뒤에만 존재
+  assert.ok(fn.indexOf('로컬 저장됨') > successIdx, '성공 안내는 커밋 성공 뒤');
+  // 4) storage.js — 비내구성 경로는 메모리 성공 반환 대신 STORAGE_UNAVAILABLE 로 reject
+  const STORAGE_JS = read('js/storage.js');
+  assert.ok(!STORAGE_JS.includes('commitMaintenanceCheckMemory_'), '메모리 fallback 성공 반환 경로 제거');
+  assert.ok(STORAGE_JS.includes("err.code = 'STORAGE_UNAVAILABLE'"), 'STORAGE_UNAVAILABLE 코드');
+  assert.ok(/if \(!db \|\| usingFallback\) \{[\s\S]{0,400}STORAGE_UNAVAILABLE/.test(STORAGE_JS), '비내구성 분기에서 reject');
 });
 
 /* -------------------------------------------------------------------------- */
@@ -671,7 +710,7 @@ test('G3. 동시 다른 갱신(ODO 190000/주기 190000) 보존 — 실패·성�
   }
 });
 
-test('G4. memory fallback(비내구성) 경로도 전부-아니면-전무 원자 커밋 · durability=false 표시', async () => {
+test('G4. memory fallback(비내구성) 경로 — 완료 체크를 STORAGE_UNAVAILABLE 로 거절하고 아무것도 쓰지 않는다(0/0 유지)', async () => {
   __resetStorageConnectionForTest();
   assert.equal(isDurableStorage(), false, 'IndexedDB 없으면 비내구성 fallback');
   await clearAllLocalData();
@@ -679,15 +718,68 @@ test('G4. memory fallback(비내구성) 경로도 전부-아니면-전무 원자
   await setSetting(STORAGE_KEYS.CURRENT_ODO_KM, 180000);
   await setSetting(STORAGE_KEYS.ODO_UPDATED_AT, '2026-12-01');
 
-  const p = maintenancePayload('v25_mem_ok', 180123, '2026-12-29');
-  const res = await commitMaintenanceCheck({ record: p.record, cycle: p.cycle, odo: { km: 180123, at: '2026-12-29' }, outboxItem: p.outboxItem });
-  assert.equal(res.recordAdded, true);
+  const p = maintenancePayload('v25_mem_reject', 180123, '2026-12-29');
+  await assert.rejects(
+    () => commitMaintenanceCheck({ record: p.record, cycle: p.cycle, odo: { km: 180123, at: '2026-12-29' }, outboxItem: p.outboxItem }),
+    (err) => err && err.code === 'STORAGE_UNAVAILABLE'
+  );
   const snap = await loadSnapshot();
-  assert.equal(snap.records.length, 1);
-  assert.equal(snap.cycles[0].last_km, 180123);
-  assert.equal(await getSetting(STORAGE_KEYS.CURRENT_ODO_KM, null), 180123);
-  assert.equal((await listOutbox()).length, 1);
+  assert.equal(snap.records.length, 0, '기록 0건 유지 — 비내구성 저장을 성공으로 반환하지 않는다');
+  assert.equal(snap.cycles[0].last_km, 175000, '주기 변경 0건');
+  assert.equal(snap.cycles[0].last_date, '2026-06-29');
+  assert.equal(await getSetting(STORAGE_KEYS.CURRENT_ODO_KM, null), 180000, 'ODO 변경 0건');
+  assert.equal(await getSetting(STORAGE_KEYS.ODO_UPDATED_AT, null), '2026-12-01');
+  assert.equal((await listOutbox()).length, 0, 'outbox 0건 유지');
   await clearAllLocalData();
+});
+
+test('G6. IndexedDB 열기 실패(onerror)·open 예외 — STORAGE_UNAVAILABLE reject · isDurableStorage false · 0/0 유지', async () => {
+  const prev = globalThis.indexedDB;
+  try {
+    // (a) open() 이 onerror 로 실패하는 환경
+    globalThis.indexedDB = {
+      open() {
+        const request = { result: null, error: new Error('SecurityError: IDB open blocked'), onsuccess: null, onerror: null, onupgradeneeded: null };
+        queueMicrotask(() => { if (typeof request.onerror === 'function') request.onerror({ target: request }); });
+        return request;
+      }
+    };
+    __resetStorageConnectionForTest();
+    await clearAllLocalData();
+    await saveFullSnapshot({ records: [], cycles: [{ ...CYCLE_BASE }], recalls: [], obdScans: [], meta: {} });
+    await setSetting(STORAGE_KEYS.CURRENT_ODO_KM, 180000);
+    await setSetting(STORAGE_KEYS.ODO_UPDATED_AT, '2026-12-01');
+    const a = maintenancePayload('v25_open_err', 180123, '2026-12-29');
+    await assert.rejects(
+      () => commitMaintenanceCheck({ record: a.record, cycle: a.cycle, odo: { km: 180123, at: '2026-12-29' }, outboxItem: a.outboxItem }),
+      (err) => err && err.code === 'STORAGE_UNAVAILABLE'
+    );
+    assert.equal(isDurableStorage(), false, '열기 실패 후 비내구성');
+    let snap = await loadSnapshot();
+    assert.equal(snap.records.length, 0, '기록 0건 유지');
+    assert.equal(snap.cycles[0].last_km, 175000, '주기 변경 0건');
+    assert.equal(await getSetting(STORAGE_KEYS.CURRENT_ODO_KM, null), 180000, 'ODO 변경 0건');
+    assert.equal((await listOutbox()).length, 0, 'outbox 0건 유지');
+
+    // (b) open() 이 동기 예외를 던지는 환경
+    globalThis.indexedDB = { open() { throw new Error('InvalidStateError: IDB disabled'); } };
+    __resetStorageConnectionForTest();
+    await clearAllLocalData();
+    const b = maintenancePayload('v25_open_throw', 180123, '2026-12-29');
+    await assert.rejects(
+      () => commitMaintenanceCheck({ record: b.record, cycle: b.cycle, odo: { km: 180123, at: '2026-12-29' }, outboxItem: b.outboxItem }),
+      (err) => err && err.code === 'STORAGE_UNAVAILABLE'
+    );
+    assert.equal(isDurableStorage(), false);
+    snap = await loadSnapshot();
+    assert.equal(snap.records.length, 0);
+    assert.equal((await listOutbox()).length, 0);
+  } finally {
+    if (prev === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = prev;
+    __resetStorageConnectionForTest();
+    await clearAllLocalData();
+  }
 });
 
 /* -------------------------------------------------------------------------- */
