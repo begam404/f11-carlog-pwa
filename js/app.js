@@ -58,9 +58,9 @@ import {
   loadSnapshot,
   saveFullSnapshot,
   saveSnapshotPart,
+  commitMaintenanceCheck,
   listOutbox,
   addOutboxItem,
-  removeOutboxItem,
   clearAllLocalData,
   upsertQrTrip,
   listQrTrips,
@@ -3816,66 +3816,69 @@ function openCheckModal(cycleItem) {
     };
 
     const cyc = state.cycles.find((c) => c.part_code === cycleItem.part_code);
-    const prevCyc = cyc ? { last_date: cyc.last_date, last_km: cyc.last_km, updated_at: cyc.updated_at } : null;
-    const prevOdo = { km: state.settings.currentOdometerKm, at: state.settings.odoUpdatedAt };
-    const odoMoved = Boolean(rec.odometer_km && rec.odometer_km > state.settings.currentOdometerKm);
+    const prevOdoKm = toNumberOrNull(state.settings.currentOdometerKm) || 0;
+    const odoMoved = Boolean(rec.odometer_km && rec.odometer_km > prevOdoKm);
 
-    state.records.push(rec);
-    if (cyc) {
-      cyc.last_date = date;
-      if (rec.odometer_km) cyc.last_km = rec.odometer_km;
-      cyc.updated_at = now;
-    }
-    if (odoMoved) {
-      state.settings.currentOdometerKm = rec.odometer_km;
-      state.settings.odoUpdatedAt = date || todayLocalStr();
-    }
+    // v25 P1: 기록·주기·ODO·아웃박스를 단일 IndexedDB 트랜잭션으로 원자 커밋한다.
+    //   - enqueue 직전 종료·트랜잭션 abort 시 부분 저장이 디스크에 남지 않는다(전체 롤백).
+    //   - 메모리 상태는 커밋(oncomplete) 성공 뒤에만 반영한다 → 실패 시 되돌릴 것이 없고,
+    //     동시에 저장된 다른 갱신(더 큰 ODO·주기)을 되돌려 덮어쓰지 않는다.
+    const outboxItem = {
+      tx_id: txId,
+      action: 'check_maintenance',
+      payload: {
+        record: rec,
+        part_code: cycleItem.part_code,
+        last_date: date,
+        last_km: rec.odometer_km,
+        tx_id: txId
+      },
+      status: 'pending',
+      created_at: now,
+      retries: 0,
+      last_error: ''
+    };
 
-    let queued = null;
+    let committed = null;
     try {
-      if (odoMoved) {
-        await setSetting(STORAGE_KEYS.CURRENT_ODO_KM, rec.odometer_km);
-        await setSetting(STORAGE_KEYS.ODO_UPDATED_AT, state.settings.odoUpdatedAt);
-      }
-      await saveSnapshotPart('records', state.records);
-      await saveSnapshotPart('cycles', state.cycles);
-      // v25: 시트 네트워크 왕복을 기다리지 않고 아웃박스 적재까지만 확인한다(deferFlush).
-      //   적재된 check_maintenance 는 tx_id 멱등이라 백그라운드 전송·재시도에도 중복 기록이 생기지 않는다.
-      queued = await enqueueTracked_(
-        'check_maintenance',
-        { record: rec, part_code: cycleItem.part_code, last_date: date, last_km: rec.odometer_km },
-        txId,
-        onSyncProgress,
-        { deferFlush: true }
-      );
+      // 저장본 cycles 에 이 주기가 없을 때만 끼워 넣을 메모리 쪽 주기(직전 pull 이 빈 cycles 로 저장본을 덮은 경우 보존)
+      const cycleFallback = cyc
+        ? { ...cyc, last_date: date, ...(rec.odometer_km ? { last_km: rec.odometer_km } : {}), updated_at: now }
+        : null;
+      committed = await commitMaintenanceCheck({
+        record: rec,
+        cycle: {
+          part_code: cycleItem.part_code,
+          last_date: date,
+          last_km: rec.odometer_km,
+          updated_at: now
+        },
+        cycleFallback,
+        odo: odoMoved ? { km: rec.odometer_km, at: date || todayLocalStr() } : null,
+        outboxItem
+      });
     } catch {
-      // v25: 로컬 저장·대기열 적재 실패 — 기록만 남고 사이클·아웃박스가 어긋나지 않게 되돌리고 모달을 유지한다
-      const idx = state.records.indexOf(rec);
-      if (idx >= 0) state.records.splice(idx, 1);
-      if (cyc && prevCyc) {
-        cyc.last_date = prevCyc.last_date;
-        cyc.last_km = prevCyc.last_km;
-        cyc.updated_at = prevCyc.updated_at;
-      }
-      state.settings.currentOdometerKm = prevOdo.km;
-      state.settings.odoUpdatedAt = prevOdo.at;
-      if (odoMoved) {
-        try {
-          await setSetting(STORAGE_KEYS.CURRENT_ODO_KM, prevOdo.km);
-          await setSetting(STORAGE_KEYS.ODO_UPDATED_AT, prevOdo.at || '');
-        } catch { /* noop */ }
-      }
-      try { await removeOutboxItem(txId); } catch { /* noop */ }
-      try {
-        await saveSnapshotPart('records', state.records);
-        await saveSnapshotPart('cycles', state.cycles);
-      } catch { /* noop */ }
+      // 트랜잭션 abort/예외 → IndexedDB 가 전체를 롤백한다(부분 저장 0건). 메모리 상태도 아직 바꾸지 않았다.
       resetSubmitBtn();
       showToast('저장 실패 — 다시 시도해 주세요');
       return;
     }
 
-    state.pendingCount = queued.remaining ?? state.pendingCount;
+    // --- 커밋 성공(oncomplete) 뒤: 커밋된 결과만 메모리 상태에 반영(다른 동시 갱신 보존) ---
+    if (!state.records.some((r) => String(r.tx_id || '') === txId || String(r.id || '') === String(rec.id))) {
+      state.records.push(rec);
+    }
+    if (cyc && committed.cycle) {
+      cyc.last_date = committed.cycle.last_date;
+      if (committed.cycle.last_km !== undefined) cyc.last_km = committed.cycle.last_km;
+      cyc.updated_at = committed.cycle.updated_at;
+    }
+    if (committed.odo && committed.odo.km > (toNumberOrNull(state.settings.currentOdometerKm) || 0)) {
+      state.settings.currentOdometerKm = committed.odo.km;
+      state.settings.odoUpdatedAt = committed.odo.at || '';
+    }
+
+    state.pendingCount = (await listOutbox()).length;
     closeModal();
     renderAll();
     updateSyncPill();

@@ -293,6 +293,60 @@ function toItemInfo(outcome, fallbackItem) {
 }
 
 let flushingPromise = null;
+// v25 P2: flush 진행 중 새 항목이 적재돼 flush 가 다시 호출되면, 현재 패스 종료 직후
+//   **새로 적재된 pending 항목만 1회 이어서** 처리하도록 요청 플래그를 세운다.
+let flushRequestedAgain = false;
+
+/** 한 번의 flush 패스 — 현재 outbox 스냅샷을 FIFO 로 처리. 실패(fatal/network) 시 즉시 중단(stopped). */
+async function runFlushPass_(settings, onProgress, { includeFailed = false, onlyTxIds = null, onItemResult = null } = {}) {
+  const queue = await listOutbox();
+  const onlySet = Array.isArray(onlyTxIds) ? new Set(onlyTxIds) : null;
+  const candidates = queue.filter((item) => {
+    if (onlySet && !onlySet.has(item.tx_id)) return false;
+    if (item.status === 'failed' && !includeFailed) return false;
+    return true;
+  });
+
+  let flushed = 0;
+  let uploaded = 0;
+  let deduped = 0;
+  let failed = 0;
+  let stopped = false;
+  const errors = [];
+
+  for (const item of candidates) {
+    if (onProgress) onProgress({ state: 'syncing', pending: queue.length - flushed });
+    const outcome = await submitOutboxItem(settings, item);
+    const info = toItemInfo(outcome, item);
+
+    if (outcome.ok) {
+      await removeOutboxItem(item.tx_id);
+      flushed++;
+      if (outcome.deduped) deduped++; else uploaded++;
+      if (onItemResult) {
+        try { await onItemResult(info); } catch { /* callback errors must not corrupt the queue */ }
+      }
+    } else {
+      failed++;
+      errors.push(`${item.action}: ${info.error.message}`);
+      if (onItemResult) {
+        try { await onItemResult(info); } catch { /* noop */ }
+      }
+      stopped = true;
+      break; // fatal(UNAUTHORIZED 등)·network 모두 루프 중단 (반복 호출 방지 / 순서 보존)
+    }
+  }
+
+  const remaining = (await listOutbox()).length;
+  if (onProgress) {
+    onProgress({
+      state: remaining > 0 ? 'pending' : (errors.length ? 'error' : 'online'),
+      pending: remaining,
+      errors
+    });
+  }
+  return { flushed, uploaded, deduped, failed, remaining, errors, stopped };
+}
 
 /**
  * FIFO sequential Outbox flush.
@@ -300,71 +354,53 @@ let flushingPromise = null;
  * - `status === 'failed'` 항목은 자동 루프에서 건너뛴다 (명시적 재전송: `includeFailed: true` 또는 retryOutboxItem).
  * - fatal 오류 시 해당 항목을 failed 로 격리 보관하고 자동 루프를 중단한다 (UNAUTHORIZED 반복 호출 방지).
  * - network/timeout 오류 시 항목을 보존하고 루프를 중단한다.
+ * - v25 P2: 실행 중 다시 호출되면(새 pending 적재) 현재 패스가 정상 종료된 뒤 pending 항목만 이어서 1회 더 처리한다.
+ *   실패로 중단된 패스 뒤에는 재구동하지 않으며, `failed`/401 항목은 절대 자동 재시도하지 않는다.
  *
  * @param {object|null} onProgress
  * @param {{ includeFailed?: boolean, onlyTxIds?: string[]|null, onItemResult?: Function|null }} options
  * @returns {Promise<{flushed:number, uploaded:number, deduped:number, failed:number, remaining:number, errors:string[]}>}
  */
 export async function flushOutbox(settings, onProgress = null, options = {}) {
-  const { includeFailed = false, onlyTxIds = null, onItemResult = null } = options || {};
+  const opts = options || {};
 
   if (!isGasConfigured(settings) || !isOnline_()) {
     return { flushed: 0, uploaded: 0, deduped: 0, failed: 0, remaining: (await listOutbox()).length, errors: [] };
   }
-  if (flushingPromise) return flushingPromise;
+  if (flushingPromise) {
+    flushRequestedAgain = true; // 진행 중 새 pending 적재 — 현재 패스 종료 뒤 이어서 처리
+    return flushingPromise;
+  }
 
   flushingPromise = (async () => {
-    const queue = await listOutbox();
-    const onlySet = Array.isArray(onlyTxIds) ? new Set(onlyTxIds) : null;
-    const candidates = queue.filter((item) => {
-      if (onlySet && !onlySet.has(item.tx_id)) return false;
-      if (item.status === 'failed' && !includeFailed) return false;
-      return true;
-    });
-
-    let flushed = 0;
-    let uploaded = 0;
-    let deduped = 0;
-    let failed = 0;
-    const errors = [];
-
-    for (const item of candidates) {
-      if (onProgress) onProgress({ state: 'syncing', pending: queue.length - flushed });
-      const outcome = await submitOutboxItem(settings, item);
-      const info = toItemInfo(outcome, item);
-
-      if (outcome.ok) {
-        await removeOutboxItem(item.tx_id);
-        flushed++;
-        if (outcome.deduped) deduped++; else uploaded++;
-        if (onItemResult) {
-          try { await onItemResult(info); } catch { /* callback errors must not corrupt the queue */ }
-        }
-      } else {
-        failed++;
-        errors.push(`${item.action}: ${info.error.message}`);
-        if (onItemResult) {
-          try { await onItemResult(info); } catch { /* noop */ }
-        }
-        break; // fatal(UNAUTHORIZED 등)·network 모두 루프 중단 (반복 호출 방지 / 순서 보존)
-      }
+    const total = { flushed: 0, uploaded: 0, deduped: 0, failed: 0, remaining: 0, errors: [] };
+    let passOptions = { ...opts };
+    let passes = 0;
+    for (;;) {
+      flushRequestedAgain = false;
+      const pass = await runFlushPass_(settings, onProgress, passOptions);
+      passes++;
+      total.flushed += pass.flushed;
+      total.uploaded += pass.uploaded;
+      total.deduped += pass.deduped;
+      total.failed += pass.failed;
+      total.remaining = pass.remaining;
+      for (const e of pass.errors) total.errors.push(e);
+      // 실패(fatal/network)로 중단된 패스는 재구동 금지 — failed/401·network 항목 반복 재시도 방지
+      if (pass.stopped) break;
+      if (!flushRequestedAgain) break;
+      // 이어 도는 패스는 자동 대상 pending 만: includeFailed·onlyTxIds 를 물려주지 않는다
+      passOptions = { includeFailed: false, onlyTxIds: null, onItemResult: opts.onItemResult ?? null };
+      if (passes >= 5) break; // 안전 상한 — 외부가 계속 재요청해도 무한 루프 없음
     }
-
-    const remaining = (await listOutbox()).length;
-    if (onProgress) {
-      onProgress({
-        state: remaining > 0 ? 'pending' : (errors.length ? 'error' : 'online'),
-        pending: remaining,
-        errors
-      });
-    }
-    return { flushed, uploaded, deduped, failed, remaining, errors };
+    return total;
   })();
 
   try {
     return await flushingPromise;
   } finally {
     flushingPromise = null;
+    flushRequestedAgain = false;
   }
 }
 
