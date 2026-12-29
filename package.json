@@ -1,11 +1,11 @@
 {
   "name": "f11-carlog-pwa",
-  "version": "25.0.0",
+  "version": "26.0.0",
   "private": true,
   "type": "module",
   "description": "Zero-build mobile PWA for the 2013 BMW F11 525d xDrive car logbook, maintenance cycles and OBD scans. Browser code uses native ES modules; this package.json exists so Node.js runs the ESM unit tests without a build step. No dependencies.",
   "scripts": {
-    "test": "node --test tests/test_qr_codec.mjs tests/test_reports.mjs tests/test_trip_mpg.mjs tests/test_v22.mjs tests/test_v24.mjs tests/test_v25.mjs",
+    "test": "node --test tests/test_qr_codec.mjs tests/test_reports.mjs tests/test_trip_mpg.mjs tests/test_v22.mjs tests/test_v24.mjs tests/test_v25.mjs tests/test_v26.mjs",
     "test:schema": "python3 tests/check_schema.py"
   }
 }

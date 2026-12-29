@@ -15,6 +15,7 @@ export const DEFAULT_CATEGORIES = [
   '정비',
   '수리',
   '세금·보험·검사',
+  '행정',
   '세차',
   '기타'
 ];

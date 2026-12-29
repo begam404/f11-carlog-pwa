@@ -74,7 +74,7 @@ import { QrTripCollector, createQrScanner, decodeQrFromImageFile, formatVideoDia
 
 const $ = (id) => document.getElementById(id);
 /** 화면에 표시하는 앱 버전 (sw.js CACHE_NAME·index.html ?v= 와 같이 올린다) */
-const APP_VERSION = 'v25';
+const APP_VERSION = 'v26';
 
 const state = {
   settings: {
@@ -114,6 +114,11 @@ const state = {
 
 let elmClient = null;
 let toastTimer = null;
+
+/* --- v26: 완료 체크 전역 잠금 · 모달 인스턴스 --- */
+const inFlightCheckCodes = new Set(); // 커밋이 진행 중인 part_code — 모달을 닫고 다시 열어도 중복 제출 차단
+let modalInstanceSeq = 0;
+let activeModalInstanceId = 0; // 지금 열려 있는 모달 인스턴스 id (closeModal 시 0)
 
 /* --- v17 뒤로가기: 모달은 닫기, 메인 화면은 두 번 눌러야 종료 (History API) --- */
 const BACK_EXIT_WINDOW_MS = 2000;
@@ -267,6 +272,7 @@ function handleAppPopState_() {
 }
 
 function openModal(title, html) {
+  activeModalInstanceId = ++modalInstanceSeq; // v26: 모달을 열 때마다 새 인스턴스 id
   $('modalTitle').textContent = title;
   $('modalBody').innerHTML = html;
   $('modalBackdrop').classList.remove('hidden');
@@ -278,6 +284,7 @@ function openModal(title, html) {
 
 function closeModal(opts = {}) {
   const wasOpen = isModalOpen_();
+  activeModalInstanceId = 0; // v26: 닫힌 모달은 더 이상 현재 모달 인스턴스가 아니다
   // QR 스캔 모달을 X/백드롭/뒤로가기로 닫을 때도 카메라 스트림(track.stop)을 확실히 정리하고 수신분을 보관한다
   handleQrSessionOnModalClose_();
   $('modalBackdrop').classList.add('hidden');
@@ -3775,14 +3782,21 @@ function openCheckModal(cycleItem) {
     </form>
   `);
 
+  const modalInstanceId = activeModalInstanceId; // v26: 이 모달 인스턴스 — 늦게 끝난 커밋이 다른 모달을 닫지 않게
   const checkForm = $('checkForm');
   const checkFormBtn = checkForm.querySelector('button[type="submit"]');
   const checkFormErr = $('checkFormError');
   checkForm.addEventListener('submit', async (e) => {
     e.preventDefault();
+    // v26: 전역 part_code 잠금 — 모달을 닫았다가 같은 카드를 다시 열어도 커밋이 끝나기 전에는 중복 제출을 막는다
+    if (inFlightCheckCodes.has(cycleItem.part_code)) {
+      showToast('이미 저장 중이에요…');
+      return;
+    }
     // v25: 제출 즉시 잠금 — 응답 대기 중 더블탭·재제출로 서로 다른 tx_id 가 2건 생기는 것 방지
     if (checkForm.dataset.submitting === '1') return;
     checkForm.dataset.submitting = '1';
+    inFlightCheckCodes.add(cycleItem.part_code);
     const resetSubmitBtn = () => {
       delete checkForm.dataset.submitting;
       if (checkFormBtn) {
@@ -3849,66 +3863,78 @@ function openCheckModal(cycleItem) {
       last_error: ''
     };
 
+    // v26: 전역 part_code 잠금은 이 제출 시도 전체(성공·실패·조기 반환 모두)가 끝난 뒤 finally 에서만 해제한다
     let committed = null;
     try {
-      // 저장본 cycles 에 이 주기가 없을 때만 끼워 넣을 메모리 쪽 주기(직전 pull 이 빈 cycles 로 저장본을 덮은 경우 보존)
-      const cycleFallback = cyc
-        ? { ...cyc, last_date: date, ...(rec.odometer_km ? { last_km: rec.odometer_km } : {}), updated_at: now }
-        : null;
-      committed = await commitMaintenanceCheck({
-        record: rec,
-        cycle: {
-          part_code: cycleItem.part_code,
-          last_date: date,
-          last_km: rec.odometer_km,
-          updated_at: now
-        },
-        cycleFallback,
-        odo: odoMoved ? { km: rec.odometer_km, at: date || todayLocalStr() } : null,
-        outboxItem
-      });
-    } catch (err) {
-      // 트랜잭션 abort/예외 → IndexedDB 가 전체를 롤백한다(부분 저장 0건). 메모리 상태도 아직 바꾸지 않았다.
-      resetSubmitBtn();
-      if (err && err.code === 'STORAGE_UNAVAILABLE') {
-        // v25 잔여 P1(닷 검수): IndexedDB 미지원/열기 실패(비내구성) → 영속 저장을 거절하고 모달·입력 폼을 유지한 채 안내한다.
-        //   비내구성 저장은 새 실행 시 사라지므로 여기서는 성공 안내 문구를 절대 표시하지 않는다.
-        const msg = CHECK_STORAGE_UNAVAILABLE_MSG_;
-        if (checkFormErr) {
-          checkFormErr.textContent = msg;
-          checkFormErr.hidden = false;
+      try {
+        // 저장본 cycles 에 이 주기가 없을 때만 끼워 넣을 메모리 쪽 주기(직전 pull 이 빈 cycles 로 저장본을 덮은 경우 보존)
+        const cycleFallback = cyc
+          ? { ...cyc, last_date: date, ...(rec.odometer_km ? { last_km: rec.odometer_km } : {}), updated_at: now }
+          : null;
+        committed = await commitMaintenanceCheck({
+          record: rec,
+          cycle: {
+            part_code: cycleItem.part_code,
+            last_date: date,
+            last_km: rec.odometer_km,
+            updated_at: now
+          },
+          cycleFallback,
+          odo: odoMoved ? { km: rec.odometer_km, at: date || todayLocalStr() } : null,
+          outboxItem
+        });
+      } catch (err) {
+        // 트랜잭션 abort/예외 → IndexedDB 가 전체를 롤백한다(부분 저장 0건). 메모리 상태도 아직 바꾸지 않았다.
+        resetSubmitBtn();
+        if (err && err.code === 'STORAGE_UNAVAILABLE') {
+          // v25 잔여 P1(닷 검수): IndexedDB 미지원/열기 실패(비내구성) → 영속 저장을 거절하고 모달·입력 폼을 유지한 채 안내한다.
+          //   비내구성 저장은 새 실행 시 사라지므로 여기서는 성공 안내 문구를 절대 표시하지 않는다.
+          const msg = CHECK_STORAGE_UNAVAILABLE_MSG_;
+          if (checkFormErr) {
+            checkFormErr.textContent = msg;
+            checkFormErr.hidden = false;
+          }
+          showToast(msg, 4200);
+          return;
         }
-        showToast(msg, 4200);
+        showToast('저장 실패 — 다시 시도해 주세요');
         return;
       }
-      showToast('저장 실패 — 다시 시도해 주세요');
-      return;
-    }
 
-    // --- 커밋 성공(oncomplete) 뒤: 커밋된 결과만 메모리 상태에 반영(다른 동시 갱신 보존) ---
-    if (!state.records.some((r) => String(r.tx_id || '') === txId || String(r.id || '') === String(rec.id))) {
-      state.records.push(rec);
-    }
-    if (cyc && committed.cycle) {
-      cyc.last_date = committed.cycle.last_date;
-      if (committed.cycle.last_km !== undefined) cyc.last_km = committed.cycle.last_km;
-      cyc.updated_at = committed.cycle.updated_at;
-    }
-    if (committed.odo && committed.odo.km > (toNumberOrNull(state.settings.currentOdometerKm) || 0)) {
-      state.settings.currentOdometerKm = committed.odo.km;
-      state.settings.odoUpdatedAt = committed.odo.at || '';
-    }
+      // --- 커밋 성공(oncomplete) 뒤: 커밋된 결과만 메모리 상태에 반영(다른 동시 갱신 보존) ---
+      if (!state.records.some((r) => String(r.tx_id || '') === txId || String(r.id || '') === String(rec.id))) {
+        state.records.push(rec);
+      }
+      if (cyc && committed.cycle) {
+        cyc.last_date = committed.cycle.last_date;
+        if (committed.cycle.last_km !== undefined) cyc.last_km = committed.cycle.last_km;
+        cyc.updated_at = committed.cycle.updated_at;
+      }
+      if (committed.odo && committed.odo.km > (toNumberOrNull(state.settings.currentOdometerKm) || 0)) {
+        state.settings.currentOdometerKm = committed.odo.km;
+        state.settings.odoUpdatedAt = committed.odo.at || '';
+      }
 
-    state.pendingCount = (await listOutbox()).length;
-    closeModal();
-    renderAll();
-    updateSyncPill();
-    // v25: 즉시 반영된 것은 로컬 저장분임을 정직하게 안내하고, 시트 반영은 백그라운드 완료 후 따로 알린다
-    const willSync = isGasConfigured(state.settings) && isOnline_();
-    showToast(willSync
-      ? `${cycleItem.name} 완료 · 로컬 저장됨 · 시트 동기화 중`
-      : `${cycleItem.name} 완료 · 로컬 저장됨`);
-    if (willSync) syncAfterSaveInBackground_(`${cycleItem.name} 완료 · 시트 반영 완료`);
+      // v26: 모달 닫기·렌더·토스트를 먼저 즉시 실행 — 아웃박스 건수(listOutbox)를 기다리느라 모달 닫기가 늦어지지 않는다.
+      //   늦게 끝난 커밋이 그 사이 새로 열린 다른 모달을 닫지 않도록, 이 커밋을 시작한 모달 인스턴스가 아직 열려 있을 때만 닫는다.
+      if (isModalOpen_() && activeModalInstanceId === modalInstanceId) closeModal();
+      renderAll();
+      updateSyncPill();
+      // v25: 즉시 반영된 것은 로컬 저장분임을 정직하게 안내하고, 시트 반영은 백그라운드 완료 후 따로 알린다
+      const willSync = isGasConfigured(state.settings) && isOnline_();
+      showToast(willSync
+        ? `${cycleItem.name} 완료 · 로컬 저장됨 · 시트 동기화 중`
+        : `${cycleItem.name} 완료 · 로컬 저장됨`);
+      // v26: 아웃박스 대기 건수 갱신은 비동기로 분리(모달 닫힘·렌더·토스트를 막지 않는다)
+      listOutbox().then((box) => {
+        state.pendingCount = Array.isArray(box) ? box.length : 0;
+        updateSyncPill();
+      }).catch(() => {});
+      if (willSync) syncAfterSaveInBackground_(`${cycleItem.name} 완료 · 시트 반영 완료`);
+    } finally {
+      // v26: 커밋 시도가 끝났으니(성공·실패 무관) 전역 part_code 잠금 해제
+      inFlightCheckCodes.delete(cycleItem.part_code);
+    }
   });
 }
 
@@ -3929,6 +3955,12 @@ function openCycleModal(existing = null) {
     last_km: state.settings.currentOdometerKm,
     note: ''
   };
+
+  // v26: 기본 목록에 없는 기존 카테고리(예: '행정')도 선택값을 잃지 않게 옵션에 보존한다
+  const cycleCategory = String(c.category || '').trim();
+  const cycleCats = (cycleCategory && !DEFAULT_CATEGORIES.includes(cycleCategory))
+    ? [...DEFAULT_CATEGORIES, cycleCategory]
+    : DEFAULT_CATEGORIES;
 
   openModal(isEdit ? '교환주기 수정' : '교환주기 추가', `
     <form id="cycleForm">
@@ -3954,7 +3986,7 @@ function openCycleModal(existing = null) {
       <div class="form-row">
         <div class="field">
           <label>카테고리</label>
-          <select id="cyCat">${DEFAULT_CATEGORIES.map((cat) => `<option value="${esc(cat)}" ${cat === c.category ? 'selected' : ''}>${esc(cat)}</option>`).join('')}</select>
+          <select id="cyCat">${cycleCats.map((cat) => `<option value="${esc(cat)}" ${cat === c.category ? 'selected' : ''}>${esc(cat)}</option>`).join('')}</select>
         </div>
         <div class="field">
           <label>고정일 (MM-DD)</label>
@@ -4903,7 +4935,7 @@ async function boot() {
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=25').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=26').catch(() => {});
   }
 
   await applyLatestObdOdometer_();
