@@ -8,15 +8,15 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>차계부</title>
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=29">
-  <link rel="icon" type="image/png" sizes="512x512" href="./icons/icon-512.png?v=29">
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=29">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=30">
+  <link rel="icon" type="image/png" sizes="512x512" href="./icons/icon-512.png?v=30">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=30">
   <link rel="stylesheet" href="./css/app.css">
 </head>
 <body>
   <!-- v16 시작 화면: 화이트 스튜디오 F11 전체 화면 (아이콘·문구 없음). 앱 셸 준비 후 app.js 가 페이드아웃 -->
   <div id="appSplash" class="app-splash" aria-hidden="true">
-    <img class="app-splash-car" src="./icons/splash-f11.jpg?v=29" alt="" decoding="async" fetchpriority="high">
+    <img class="app-splash-car" src="./icons/splash-f11.jpg?v=30" alt="" decoding="async" fetchpriority="high">
   </div>
   <header class="app-header">
     <div class="header-row">
@@ -278,7 +278,7 @@
         <button id="btnQrRetryAll" class="btn sm full hidden" style="margin-top:10px">실패·대기 건 재전송</button>
       </div>
 
-      <!-- v20/v29: NEXT6 R4 진단 스냅샷 — iDrive QR 회수 바로 아래 · 1·2순위 핵심 기본 + 3순위 보조 더 보기 -->
+      <!-- v20/v29/v30: NEXT6 R4 진단 스냅샷 — iDrive QR 회수 바로 아래 · 기본 전 항목 + 더 보기 전체 진단 데이터 -->
       <div id="r4SnapshotCard" class="card">
         <div class="card-header">
           <h2 class="card-title">R4 진단 스냅샷</h2>
@@ -289,7 +289,7 @@
         </div>
       </div>
 
-      <!-- v29: OBD 데이터 분석 — 설명 문구 제거 · 핵심만 기본 + 더 보기(세부 항목) -->
+      <!-- v29/v30: OBD 데이터 분석 — 설명 문구 제거 · 핵심만 기본 + 더 보기 -->
       <div class="card" id="obdAnalysisCard">
         <div class="card-header">
           <h2 class="card-title">OBD 데이터 분석</h2>
@@ -298,7 +298,7 @@
         <div id="obdAnalysisSummary"></div>
       </div>
 
-      <!-- v21/v29: 트립별 구간연비 — 요약=가중평균만 · 최근 1건 + 더 보기(10구간) → 전체 보기 -->
+      <!-- v21/v29/v30: 트립별 구간연비 — 좌우 2칸 요약 + 최근 1건 + 더 보기 → 전체 보기 -->
       <div class="card" id="tripMpgCard">
         <div class="card-header">
           <h2 class="card-title">트립별 구간연비</h2>

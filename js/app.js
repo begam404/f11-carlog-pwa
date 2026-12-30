@@ -74,7 +74,7 @@ import { QrTripCollector, createQrScanner, decodeQrFromImageFile, formatVideoDia
 
 const $ = (id) => document.getElementById(id);
 /** 화면에 표시하는 앱 버전 (sw.js CACHE_NAME·index.html ?v= 와 같이 올린다) */
-const APP_VERSION = 'v29';
+const APP_VERSION = 'v30';
 
 const state = {
   settings: {
@@ -100,8 +100,8 @@ const state = {
   obdHistoryExpanded: false, // v28: OBD 탭 최신 스캔 이력 접기/펼치기 (기본: 최근 3건 → 더 보기 10건)
   qrInboxExpanded: false, // v28: iDrive QR 회수 실패·대기 목록 접기/펼치기 (기본: 최근 3건)
   obdAnalysisExpanded: false, // v29: OBD 데이터 분석 핵심만 기본 + 더 보기(세부 항목)
-  tripMpgExpanded: false, // v29: 트립별 구간연비 최근 1건 기본 + 더 보기(10구간)
-  r4AuxExpanded: false, // v29: R4 진단 스냅샷 1·2순위 핵심 기본 + 3순위 보조 항목 더 보기
+  tripMpgExpanded: false, // v30: 트립별 구간연비 2칸 요약 + 최근 1건 기본 + 더 보기(10구간)
+  r4AuxExpanded: false, // v30: R4 진단 스냅샷 기본에 전 항목 노출 + 더 보기 펼침은 전체 진단 데이터
   fuelPriceMode: 'unitPrice', // Tab 1 주유 그래프: 'unitPrice'(원/L, 기본) | 'amount'(원)
   selectedCategory: '전체',
   searchQuery: '',
@@ -744,7 +744,7 @@ function renderTabFuel() {
   renderRecordList_();
 }
 
-/* v22: 전체 기록 목록 — 필터(카테고리·검색) 적용 후 최근순, 기본 15건 + '더 보기 (+N건)' 15건씩 추가 */
+/* v22: 전체 기록 목록 — 필터(카테고리·검색) 적용 후 최근순, 기본 15건 + '더 보기' 15건씩 추가 */
 function renderRecordList_() {
   const fm = state.fuelMetrics;
   const q = state.searchQuery.trim().toLowerCase();
@@ -805,7 +805,7 @@ function renderRecordList_() {
 
   const moreHtml = page.hasMore ? `
     <button type="button" class="log-toggle record-more-btn" id="recordListMore" aria-label="기록 더 보기, 다음 ${page.nextCount}건">
-      <span>더 보기 (+${page.nextCount}건)</span>
+      <span>더 보기</span>
       <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
     </button>
     <div class="record-more-count num" id="recordListMoreCount">${page.visible} / ${page.total}건 표시</div>` : '';
@@ -1518,7 +1518,7 @@ function renderObdAnalysisSummary() {
       </div>`;
   }).join('');
   // v29: 설명 문구(analysis-note · insight note · analysis-noise) 전부 제거 — 핵심 3항목 기본, 세부(sub)는 더 보기
-  const toggleHtml = hasSub ? moreToggleHtml_('obdAnalysisToggle', 'obdAnalysisSummary', expanded, '더 보기 (세부 항목)', '접기') : '';
+  const toggleHtml = hasSub ? moreToggleHtml_('obdAnalysisToggle', 'obdAnalysisSummary', expanded) : '';
   $('obdAnalysisSummary').innerHTML = `
     <div class="obd-insight-list">${rowsHtml}</div>
     ${toggleHtml}
@@ -1615,7 +1615,7 @@ function renderRecentLogs() {
   }).join('');
   const toggleHtml = items.length > RECENT_LOGS_COLLAPSED_COUNT ? `
     <button type="button" class="log-toggle" id="recentLogsToggle" aria-expanded="${expanded ? 'true' : 'false'}" aria-controls="recentLogsList">
-      <span>${expanded ? `접기 (최근 ${RECENT_LOGS_COLLAPSED_COUNT}건)` : `더보기 (전체 ${items.length}건)`}</span>
+      <span>${expanded ? '접기' : '더 보기'}</span>
       <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
     </button>` : '';
   $('recentLogsList').innerHTML = rowsHtml + toggleHtml;
@@ -1815,6 +1815,193 @@ function pickLatestR4Record_() {
   return candidates[0];
 }
 
+/* v30: R4 전체 진단 데이터(펼침) — 한글 라벨 우선(없으면 키명) · 단위 · 플래그 */
+function r4DiagSpec_(key) {
+  switch (key) {
+    case 'odometer_km': return ['주행거리', 'km'];
+    case 'samples': return ['샘플 수', ''];
+    case 'trip_km': return ['트립 거리', 'km'];
+    case 'trip_min': return ['트립 시간', '분'];
+    case 'cold_start': return ['냉간 시동', 'flag'];
+    case 'dpf_regen_interrupted': return ['DPF 재생 중단', 'flag'];
+    case 'dpf_valid': return ['DPF 유효', 'flag'];
+    case 'has_batt_cnt': return ['배터리 카운트', 'flag'];
+    case 'avg_batt_v': return ['평균 배터리 전압', 'V'];
+    case 'ambient_temp_c': return ['외기 온도', '°C'];
+    case 'fuel_l': return ['연료량', 'L'];
+    case 'fuel_pct': return ['연료 잔량', '%'];
+    case 'range_km': return ['주행 가능 거리', 'km'];
+    case 'battery_soc_pct': return ['배터리 SOC', '%'];
+    case 'avg_cons_l100': return ['평균 소비', 'L/100km'];
+    case 'battery_v': return ['배터리 전압', 'V'];
+    case 'min_batt_v': return ['최저 배터리 전압', 'V'];
+    case 'coolant_c': return ['냉각수 온도', '°C'];
+    case 'oil_c': return ['오일 온도', '°C'];
+    case 'intake_c': return ['흡기 온도', '°C'];
+    case 'atf_c': return ['ATF 온도', '°C'];
+    case 'max_boost_bar': return ['최대 부스트', 'bar'];
+    case 'last_boost_bar': return ['최근 부스트', 'bar'];
+    case 'boost_bar': return ['부스트', 'bar'];
+    case 'start_clt_c': return ['시동 냉각수 온도', '°C'];
+    case 'warmup_to_75c_s': return ['75°C 도달', '초'];
+    case 'max_clt_c': return ['최고 냉각수 온도', '°C'];
+    case 'max_eoil_c': return ['최고 엔진오일 온도', '°C'];
+    case 'max_atf_c': return ['최고 ATF 온도', '°C'];
+    case 'max_egt_c': return ['최고 EGT', '°C'];
+    case 'diffp_load_hpa': return ['부하 차압', 'hPa'];
+    case 'dpf_soot_g': return ['DPF 수트', 'g'];
+    case 'dpf_ash_g': return ['DPF 애쉬', 'g'];
+    case 'dpf_regen_active': return ['DPF 재생 중', 'flag'];
+    case 'dtc_pending': return ['DTC Pending', ''];
+    case 'rpm': return ['RPM', ''];
+    case 'module_v': return ['모듈 전압', 'V'];
+    case 'accel_pct': return ['가속 페달', '%'];
+    case 'egs_oil_c': return ['미션오일 온도', '°C'];
+    case 'vtg_front_nm': return ['전륜 토크', 'Nm'];
+    case 'vtg_target_nm': return ['전륜 목표 토크', 'Nm'];
+    case 'engine_oil_c': return ['엔진오일 온도', '°C'];
+    case 'post_ic_c': return ['인터쿨러 후단', '°C'];
+    case 'fuel_level_pct': return ['연료레벨', '%'];
+    case 'vin': return ['VIN', ''];
+    default: return null;
+  }
+}
+
+/** 기본 화면(카드·인젝터·클러치 표)에 이미 보이는 키 — 펼침 중복 방지 */
+function r4DefaultShownKeys_() {
+  return new Set([
+    'inj_c1_mg', 'inj_c2_mg', 'inj_c3_mg', 'inj_c4_mg',
+    'inj_max_dev_mg', 'rail_max_dev_bar', 'boost_max_dev_bar', 'oil_level_mm',
+    'ibs_v', 'alt_max_a', 'vtg_oil_age', 'vtg_wear',
+    'diffp_idle_hpa', 'dpf_diff_bar', 'dpf_avg_regen_km', 'dpf_dist_since_km',
+    'max_fuel_temp_c', 'egr_pct', 'idle_maf_kgh', 'ibs_current_a', 'batt_temp_c', 'trip_fuel_l',
+    'clutch_fill_mbar', 'clutch_fast_ms',
+    'clutch_a_fill_mbar', 'clutch_b_fill_mbar', 'clutch_c_fill_mbar', 'clutch_d_fill_mbar', 'clutch_e_fill_mbar',
+    'clutch_a_fast_ms', 'clutch_b_fast_ms', 'clutch_c_fast_ms', 'clutch_d_fast_ms', 'clutch_e_fast_ms'
+  ]);
+}
+
+/** 메타·컨테이너 키 — 진단 데이터 표에는 넣지 않는다 */
+function r4IsMetaKey_(key) {
+  switch (key) {
+    case 'raw_json': case 'raw': case 'memo': case 'tx_id': case 'scan_id': case 'id':
+    case 'source': case 'adapter': case 'qr_version': case 'timestamp': case 'scanned_at':
+    case 'received_at': case 'batch_id': case 'status': case 'retries': case 'last_error':
+    case 'synced': case 'created_at': case 'updated_at': case 'dtc_codes': case 'dtc_stored':
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** raw_json 시절 축약 키 → 표준 키 별칭 */
+function r4DiagCanonicalKey_(key) {
+  switch (key) {
+    case 'dpf_soot': return 'dpf_soot_g';
+    case 'dpf_since_km': return 'dpf_dist_since_km';
+    case 'dpf_avg_km': return 'dpf_avg_regen_km';
+    case 'egt_pre_dpf_c': return 'max_egt_c';
+    default: return key;
+  }
+}
+
+/** 펼침용 진단 데이터 순서 (앞에 나가는 v1 필드 순) */
+function r4DiagOrder_() {
+  return [
+    'odometer_km', 'trip_km', 'trip_min', 'avg_cons_l100', 'samples',
+    'fuel_l', 'fuel_pct', 'range_km', 'battery_soc_pct', 'battery_v', 'avg_batt_v', 'min_batt_v',
+    'coolant_c', 'oil_c', 'intake_c', 'atf_c', 'start_clt_c', 'warmup_to_75c_s',
+    'max_clt_c', 'max_eoil_c', 'max_atf_c', 'max_egt_c',
+    'max_boost_bar', 'boost_bar', 'last_boost_bar', 'diffp_load_hpa',
+    'dpf_soot_g', 'dpf_ash_g', 'dpf_regen_interrupted', 'dpf_valid', 'has_batt_cnt', 'cold_start',
+    'dpf_regen_active', 'dtc_pending', 'rpm', 'module_v', 'accel_pct', 'egs_oil_c',
+    'vtg_front_nm', 'vtg_target_nm', 'engine_oil_c', 'post_ic_c', 'fuel_level_pct', 'vin'
+  ];
+}
+
+/** raw_json 중첩 문자열·객체 파싱 + 별칭 정규화 (원본 불변, 중복 키는 먼저 값 우선) */
+function r4FlattenDiag_(rec) {
+  const out = {};
+  const put = (k, v) => { if (out[k] === undefined || out[k] === null || out[k] === '') out[k] = v; };
+  const walk = (obj, depth) => {
+    if (!obj || typeof obj !== 'object' || depth > 4) return;
+    for (const [rawKey, rawVal] of Object.entries(obj)) {
+      if (rawKey === 'raw_json' || rawKey === 'raw') {
+        let parsed = rawVal;
+        if (typeof parsed === 'string') {
+          try { parsed = JSON.parse(parsed); } catch { parsed = null; }
+        }
+        if (parsed && typeof parsed === 'object') { walk(parsed, depth + 1); continue; }
+      }
+      if (!hasVal_(rawVal)) continue;
+      const key = r4DiagCanonicalKey_(rawKey);
+      if (typeof rawVal === 'string') {
+        const t = rawVal.trim();
+        if (/^[\[{]/.test(t)) {
+          let parsed = null;
+          try { parsed = JSON.parse(t); } catch { parsed = null; }
+          if (parsed && typeof parsed === 'object') {
+            if (Array.isArray(parsed)) { put(key, parsed.join(', ')); continue; }
+            for (const [sk, sv] of Object.entries(parsed)) {
+              if (!hasVal_(sv) || (typeof sv === 'object' && sv !== null)) continue;
+              put(`${key}.${sk}`, sv);
+            }
+            continue;
+          }
+        }
+        put(key, rawVal);
+        continue;
+      }
+      if (Array.isArray(rawVal)) { put(key, rawVal.join(', ')); continue; }
+      if (typeof rawVal === 'object') {
+        for (const [sk, sv] of Object.entries(rawVal)) {
+          if (!hasVal_(sv) || (typeof sv === 'object' && sv !== null)) continue;
+          put(`${key}.${sk}`, sv);
+        }
+        continue;
+      }
+      put(key, rawVal);
+    }
+  };
+  walk(rec, 0);
+  return out;
+}
+
+function r4DiagValueText_(key, v) {
+  const spec = r4DiagSpec_(key);
+  const unit = spec ? spec[1] : '';
+  if (unit === 'flag') {
+    if (v === true || v === false) return v ? '예' : '아니오';
+    const n = Number(v);
+    return Number.isFinite(n) ? (n ? '예' : '아니오') : String(v);
+  }
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    const txt = Number.isInteger(v) ? formatNumber(v) : String(v);
+    if (!unit) return txt;
+    if (unit === '%' || unit === '°C') return `${txt}${unit}`;
+    return `${txt} ${unit}`;
+  }
+  return String(v);
+}
+
+/** 펼침 상태에 보여줄 [라벨, 값] 목록 — 기본 화면에 없는 나머지 진단 데이터 전부 */
+function r4DiagRows_(rec) {
+  const flat = r4FlattenDiag_(rec);
+  const shown = r4DefaultShownKeys_();
+  const order = r4DiagOrder_();
+  const idx = new Map(order.map((k, i) => [k, i]));
+  const keys = Object.keys(flat).filter((k) => !shown.has(k) && !r4IsMetaKey_(k) && hasVal_(flat[k]));
+  keys.sort((a, b) => {
+    const ia = idx.has(a) ? idx.get(a) : 9999;
+    const ib = idx.has(b) ? idx.get(b) : 9999;
+    return ia - ib || a.localeCompare(b);
+  });
+  return keys.map((k) => {
+    const spec = r4DiagSpec_(k);
+    return [spec ? spec[0] : k, r4DiagValueText_(k, flat[k])];
+  });
+}
+
 function renderR4SnapshotCard_() {
   const el = $('r4SnapshotBody');
   const sub = $('r4SnapshotSub');
@@ -1847,7 +2034,7 @@ function renderR4SnapshotCard_() {
     ? `<span class="badge rose r4-dtc">DTC ${esc(dtcStr)}</span>`
     : `<span class="badge emerald r4-dtc">DTC 없음</span>`;
 
-  // v29: 1·2순위 핵심 (기본 노출) — DTC · 인젝터 편차 · 레일 최대편차 · DPF 차압/재생 주기 · IBS 전압 · 발전기 최대 · TC · 오일레벨 · 부스트 편차
+  // v30: 기본 화면 = v29 핵심 9칸 + v29에서 접어 두었던 보조 6칸 + 8HP 클러치 표 전부
   const dpfDiffText = hasVal_(r.diffp_idle_hpa)
     ? `${r.diffp_idle_hpa} hPa`
     : (hasVal_(r.dpf_diff_bar) ? `${r.dpf_diff_bar} bar` : '-');
@@ -1856,7 +2043,7 @@ function renderR4SnapshotCard_() {
     : (hasVal_(r.dpf_dist_since_km) ? `${formatNumber(r.dpf_dist_since_km)} km` : '-');
   const dpfParts = [dpfDiffText, regenCycleText].filter((v) => v !== '-');
   const dpfSummaryText = dpfParts.length ? dpfParts.join(' · ') : '-';
-  const coreMetrics = [
+  const defaultMetrics = [
     ['인젝터 편차', hasVal_(r.inj_max_dev_mg) ? `${r.inj_max_dev_mg} mg` : '-'],
     ['레일 최대편차', hasVal_(r.rail_max_dev_bar) ? `${r.rail_max_dev_bar} bar` : '-'],
     ['부스트 최대편차', hasVal_(r.boost_max_dev_bar) ? `${r.boost_max_dev_bar} bar` : '-'],
@@ -1865,10 +2052,7 @@ function renderR4SnapshotCard_() {
     ['발전기 최대', hasVal_(r.alt_max_a) ? `${r.alt_max_a} A` : '-'],
     ['TC 오일 열화도', hasVal_(r.vtg_oil_age) ? formatNumber(r.vtg_oil_age) : '-'],
     ['TC 클러치 마모도', hasVal_(r.vtg_wear) ? formatNumber(r.vtg_wear) : '-'],
-    ['DPF 차압 / 재생 주기', dpfSummaryText]
-  ];
-  // v29: 3순위 보조 (더 보기 접기) — 최고 연료온 · EGR · 공회전 MAF · IBS 전류 · 배터리 온 · 트립 연료소모 · 8HP 클러치 표
-  const auxMetrics = [
+    ['DPF 차압 / 재생 주기', dpfSummaryText],
     ['최고 연료온', hasVal_(r.max_fuel_temp_c) ? `${r.max_fuel_temp_c}°C` : '-'],
     ['EGR 개도율', hasVal_(r.egr_pct) ? `${r.egr_pct}%` : '-'],
     ['공회전 MAF', hasVal_(r.idle_maf_kgh) ? `${r.idle_maf_kgh} kg/h` : '-'],
@@ -1900,20 +2084,24 @@ function renderR4SnapshotCard_() {
     </table>
   ` : '';
 
+  // v30: 더 보기 펼침 = 그 레코드의 모든 진단 데이터(기본 화면 제외 나머지 v1·v2 필드 + raw_json 중첩) — 없으면 토글 숨김
   const expanded = Boolean(state.r4AuxExpanded);
-  const toggleHtml = moreToggleHtml_('r4MoreToggle', 'r4AuxBody', expanded, '더 보기 (보조 항목)', '접기');
+  const diagRows = r4DiagRows_(r);
+  const diagHtml = diagRows.length
+    ? `<div id="r4AllBody" class="r4-aux${expanded ? '' : ' hidden'}">
+        <div class="r4-metric-grid r4-diag-grid">${metricHtml_(diagRows)}</div>
+      </div>
+      ${moreToggleHtml_('r4MoreToggle', 'r4AllBody', expanded)}`
+    : '';
   el.innerHTML = `
     <div class="r4-core-head">
       <div class="inj-label">인젝터 보정량 (mg/hub)</div>
       ${dtcHtml}
     </div>
     <div class="inj-grid">${injBoxes}</div>
-    <div class="r4-metric-grid r4-core-grid">${metricHtml_(coreMetrics)}</div>
-    <div id="r4AuxBody" class="r4-aux${expanded ? '' : ' hidden'}">
-      <div class="r4-metric-grid">${metricHtml_(auxMetrics)}</div>
-      ${clutchHtml}
-    </div>
-    ${toggleHtml}
+    <div class="r4-metric-grid r4-core-grid">${metricHtml_(defaultMetrics)}</div>
+    ${clutchHtml ? `<div class="r4-clutch">${clutchHtml}</div>` : ''}
+    ${diagHtml}
   `;
   const toggle = $('r4MoreToggle');
   if (toggle) {
@@ -2004,6 +2192,25 @@ function tripMpgRowHtml_(s) {
   `;
 }
 
+/* v30: v28의 좌우 2칸 큰 카드 요약(최근 구간 · 가중 평균) 복원 — 카드·전체 보기 모달 공용 */
+function tripMpgSummaryHtml_(res) {
+  const latest = res.latest;
+  if (!latest) return '';
+  return `
+    <div class="metric-grid trip-mpg-summary">
+      <div class="metric-cell">
+        <div class="m-label">최근 구간</div>
+        <div class="m-val">${fmtTripMpg_(latest.kmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
+        <div class="trip-mpg-cell-sub num">${esc(shortKst_(latest.ts))} · ${esc(tripSegDeltaText_(latest))}</div>
+      </div>
+      <div class="metric-cell">
+        <div class="m-label">가중 평균 (Σkm / ΣL)</div>
+        <div class="m-val">${fmtTripMpg_(res.weightedAvgKmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
+        <div class="trip-mpg-cell-sub num">${res.segmentCount}구간 · ${fmtTripQty_(res.totalDistanceKm)} km / ${fmtTripQty_(res.totalFuelL)} L</div>
+      </div>
+    </div>`;
+}
+
 function renderTripMpgCard_() {
   const body = $('tripMpgBody');
   const meta = $('tripMpgMeta');
@@ -2014,22 +2221,17 @@ function renderTripMpgCard_() {
     body.innerHTML = '<div class="empty-state">구간연비를 계산할 주행요약이 아직 없습니다.</div>';
     return;
   }
-  // v29: 요약은 최근 구간 가중평균값만 · 목록은 최근 1건 기본 → 더 보기(최근 10구간) → 전체 보기 모달
+  // v30: 상단 좌우 2칸 큰 카드(최근 구간 · 가중 평균) → 최근 1건 → 더 보기(10구간) → 전체 보기 모달
   const all = res.segments.slice().reverse();
   const expanded = Boolean(state.tripMpgExpanded);
   const shown = collapseRecentRows_(all, expanded, TRIP_MPG_COLLAPSED_COUNT);
   const rowsHtml = shown.map(tripMpgRowHtml_).join('');
   const allBtnHtml = expanded && all.length > OBD_EXPANDED_LIMIT
-    ? allMoreBtnHtml_('tripMpgAllMore', all.length, '구간')
+    ? allMoreBtnHtml_('tripMpgAllMore', all.length)
     : '';
   const toggleHtml = recentToggleHtml_('tripMpgToggle', 'tripMpgList', expanded, all.length, TRIP_MPG_COLLAPSED_COUNT);
   body.innerHTML = `
-    <div class="metric-grid trip-mpg-summary single">
-      <div class="metric-cell">
-        <div class="m-label">최근 구간 가중평균</div>
-        <div class="m-val">${fmtTripMpg_(res.weightedAvgKmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
-      </div>
-    </div>
+    ${tripMpgSummaryHtml_(res)}
     <div class="trip-mpg-list" id="tripMpgList">${rowsHtml}</div>
     ${allBtnHtml}
     ${toggleHtml}
@@ -2053,12 +2255,7 @@ function openTripMpgAllModal_() {
   }
   const rowsHtml = res.segments.slice().reverse().map(tripMpgRowHtml_).join('');
   openModal(`트립별 구간연비 전체 (${res.segmentCount}구간)`, `
-    <div class="metric-grid trip-mpg-summary single" style="margin-bottom:10px">
-      <div class="metric-cell">
-        <div class="m-label">최근 구간 가중평균</div>
-        <div class="m-val">${fmtTripMpg_(res.weightedAvgKmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
-      </div>
-    </div>
+    <div style="margin-bottom:10px">${tripMpgSummaryHtml_(res)}</div>
     <div class="trip-mpg-list">${rowsHtml}</div>
   `);
 }
@@ -2076,30 +2273,30 @@ function collapseRecentRows_(items, expanded, limit = OBD_RECENT_COLLAPSED_COUNT
   return expanded ? list.slice(0, expLim) : list.slice(0, lim);
 }
 
-/** 1탭 `더 보기` 와 같은 .log-toggle 토글 — 접힘 `더 보기 (전체 N건)` ↔ 펼침 `접기 (최근 L건)` (1.5px 선형 SVG) */
+/** 1탭 `더 보기` 와 같은 .log-toggle 토글 — 접힘 `더 보기` ↔ 펼침 `접기` (v30: 괄호 설명·건수 전부 제거 · 1.5px 선형 SVG) */
 function recentToggleHtml_(id, controls, expanded, total, limit = OBD_RECENT_COLLAPSED_COUNT) {
   const n = Number(total) || 0;
   const lim = Math.max(1, Math.round(Number(limit) || OBD_RECENT_COLLAPSED_COUNT));
   if (!id || n <= lim) return '';
   return `
     <button type="button" class="log-toggle record-more-btn" id="${esc(id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-controls="${esc(controls || '')}">
-      <span>${expanded ? `접기 (최근 ${lim}건)` : `더 보기 (전체 ${n}건)`}</span>
+      <span>${expanded ? '접기' : '더 보기'}</span>
       <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
     </button>`;
 }
 
-/** v29: 펼친 목록이 10건을 넘을 때 맨 아래 `전체 보기` 버튼 (기존 전체 모달 연결) */
-function allMoreBtnHtml_(id, total, unit = '건') {
+/** v29/v30: 펼친 목록이 10건을 넘을 때 맨 아래 `전체 보기` 버튼 (기존 전체 모달 연결, 괄호 설명 없음) */
+function allMoreBtnHtml_(id, total) {
   const n = Number(total) || 0;
   if (!id || n <= OBD_EXPANDED_LIMIT) return '';
   return `
     <button type="button" class="log-toggle record-more-btn record-all-btn" id="${esc(id)}" aria-haspopup="dialog">
-      <span>전체 보기 (총 ${n}${esc(unit)})</span>
+      <span>전체 보기</span>
       <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
     </button>`;
 }
 
-/** v29: 라벨을 지정하는 범용 .log-toggle (더 보기 ↔ 접기) — R4 보조 항목 · OBD 데이터 분석 세부 항목 */
+/** v29/v30: 라벨을 지정하는 범용 .log-toggle (더 보기 ↔ 접기) — R4 전체 진단 데이터 · OBD 데이터 분석 세부 항목 */
 function moreToggleHtml_(id, controls, expanded, expandLabel = '더 보기', collapseLabel = '접기') {
   return `
     <button type="button" class="log-toggle record-more-btn" id="${esc(id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-controls="${esc(controls || '')}">
@@ -5253,7 +5450,7 @@ async function boot() {
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=29').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=30').catch(() => {});
   }
 
   await applyLatestObdOdometer_();

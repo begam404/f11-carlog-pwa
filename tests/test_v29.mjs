@@ -41,17 +41,22 @@ function obdSectionHtml_() {
 /* -------------------------------------------------------------------------- */
 /* A. 버전 범프 v29 · 무관 영역                                                  */
 /* -------------------------------------------------------------------------- */
-test('A1. v29 버전 범프 일관성 — sw.js · index.html ?v=29 4곳 · app.js · package.json 29.0.0 · README · test_v29 등록', () => {
-  assert.ok(SW_JS.includes("const CACHE_NAME = 'f11-carlog-v29';"));
-  assert.ok(!SW_JS.includes('f11-carlog-v28'));
-  assert.equal((INDEX_HTML.match(/\?v=29/g) || []).length, 4, 'index.html ?v=29 는 4곳');
-  assert.ok(!INDEX_HTML.includes('?v=28'));
-  assert.ok(APP_JS.includes("const APP_VERSION = 'v29';"));
-  assert.ok(APP_JS.includes('./sw.js?v=29'));
-  assert.ok(!APP_JS.includes('./sw.js?v=28'));
-  assert.equal(PKG.version, '29.0.0');
+test('A1. v29 버전 범프 일관성 — sw.js · index.html · app.js · package.json · README (v29 이상, 파일 간 버전 동일)', () => {
+  // v30+: 릴리스마다 버전이 올라가므로 v29 이상인지 + 파일 간 버전이 모두 같은지만 확인한다(현재 버전 고정은 최신 릴리스 테스트가 한다)
+  const cache = SW_JS.match(/const CACHE_NAME = 'f11-carlog-v(\d+)';/);
+  assert.ok(cache, 'sw.js CACHE_NAME 형식');
+  const ver = Number(cache[1]);
+  assert.ok(ver >= 29, `버전이 v29 이상이어야 한다: v${ver}`);
+  assert.ok(!SW_JS.includes(`f11-carlog-v${ver - 1}`));
+  assert.equal((INDEX_HTML.match(new RegExp(`\\?v=${ver}`, 'g')) || []).length, 4, `index.html ?v=${ver} 는 4곳`);
+  assert.ok(!INDEX_HTML.includes(`?v=${ver - 1}`));
+  assert.ok(APP_JS.includes(`const APP_VERSION = 'v${ver}';`));
+  assert.ok(APP_JS.includes(`./sw.js?v=${ver}`));
+  assert.ok(!APP_JS.includes(`./sw.js?v=${ver - 1}`));
+  assert.equal(PKG.version, `${ver}.0.0`);
   assert.ok(PKG.scripts.test.includes('tests/test_v29.mjs'));
   assert.ok(README.includes('**v29**'));
+  assert.ok(README.includes(`**v${ver}**`));
 });
 
 test('A2. 무관 영역 계약 유지 — F11QR_FUEL_TANK_L 70 · 탱크 기본 67 · qr-codec/qr-scanner/gas/Code.gs 무변경 계약', () => {
@@ -129,9 +134,11 @@ test('B2. 트립별 구간연비·OBD 데이터 분석 카드 — 설명 문구(
   const tripFn = extractFn(APP_JS, 'renderTripMpgCard_');
   assert.ok(!tripFn.includes('trip-mpg-caption'), '캡션 제거');
   assert.ok(!tripFn.includes('skippedParts'), '건너뜀 서브통계 제거');
-  assert.ok(!tripFn.includes('trip-mpg-cell-sub'), '서브 통계 제거');
-  assert.ok(!tripFn.includes('최근 구간</div>'), '최근 구간 별도 셀 제거');
-  assert.ok(tripFn.includes('최근 구간 가중평균'), '가중평균만 요약 표시');
+  const sumFn = extractFn(APP_JS, 'tripMpgSummaryHtml_');
+  assert.ok(sumFn.includes('최근 구간</div>'), 'v30: 좌우 2칸 카드 복원 (좌: 최근 구간)');
+  assert.ok(sumFn.includes('가중 평균 (Σkm / ΣL)'), 'v30: 우: 가중 평균 카드');
+  assert.ok(sumFn.includes('trip-mpg-summary'), '원래 2칸 요약 클래스');
+  assert.ok(!sumFn.includes('single'), 'v29 단일 칸 클래스 없음');
 });
 
 /* -------------------------------------------------------------------------- */
@@ -220,7 +227,7 @@ test('C1. QR 회수 목록 — UPLOADED·DUPLICATE 성공 건 제외, 실패/대
   assert.ok(h.listEl.innerHTML.includes('FAILED'));
   assert.ok(h.listEl.innerHTML.includes('QUEUED'));
   assert.ok(h.listEl.innerHTML.includes('RECEIVED'));
-  assert.ok(h.listEl.innerHTML.includes('더 보기 (전체 3건)') === false, '3건이면 더보기 없음');
+  assert.ok(!h.listEl.innerHTML.includes('id="qrInboxToggle"'), '3건이면 더보기 없음');
   assert.equal((h.listEl.innerHTML.match(/data-qr-retry=/g) || []).length, 3, '실패/대기 행마다 재전송');
   assert.equal(h.retryBtn.classList.contains('hidden'), false);
   assert.equal(h.retryBtn.textContent, '실패·대기 3건 재전송');
@@ -244,13 +251,15 @@ test('C3. QR 회수 실패/대기 12건 — 접힘 3건 → 더 보기 펼침 10
   h.api.setTrips(Array.from({ length: 12 }, (_, i) => qrTrip_(i + 1, 'FAILED', '오류')));
   h.api.renderQrInbox();
   assert.equal(h.rowCount(), 3);
-  assert.ok(h.listEl.innerHTML.includes('더 보기 (전체 12건)'));
+  assert.ok(h.listEl.innerHTML.includes('<span>더 보기</span>'));
+  assert.ok(!h.listEl.innerHTML.includes('더 보기 ('), 'v30: 괄호 설명·건수 없음');
   assert.ok(!h.listEl.innerHTML.includes('qrInboxAllMore'));
   h.clickToggle();
   assert.equal(h.rowCount(), 10, '펼침은 최근 10건');
   assert.ok(h.listEl.innerHTML.includes('id="qrInboxAllMore"'));
-  assert.ok(h.listEl.innerHTML.includes('전체 보기 (총 12건)'));
-  assert.ok(h.listEl.innerHTML.includes('접기 (최근 3건)'));
+  assert.ok(h.listEl.innerHTML.includes('<span>전체 보기</span>'));
+  assert.ok(h.listEl.innerHTML.includes('<span>접기</span>'));
+  assert.ok(!h.listEl.innerHTML.includes('('), 'v30: 버튼 라벨에 괄호 0');
   h.clickToggle();
   assert.equal(h.rowCount(), 3);
 });
@@ -319,6 +328,14 @@ function createR4Harness() {
     extractFn(APP_JS, 'mergeScanRawFallback_'),
     extractFn(APP_JS, 'hasR4Data_'),
     extractFn(APP_JS, 'pickLatestR4Record_'),
+    extractFn(APP_JS, 'r4DiagSpec_'),
+    extractFn(APP_JS, 'r4DefaultShownKeys_'),
+    extractFn(APP_JS, 'r4IsMetaKey_'),
+    extractFn(APP_JS, 'r4DiagCanonicalKey_'),
+    extractFn(APP_JS, 'r4DiagOrder_'),
+    extractFn(APP_JS, 'r4FlattenDiag_'),
+    extractFn(APP_JS, 'r4DiagValueText_'),
+    extractFn(APP_JS, 'r4DiagRows_'),
     extractFn(APP_JS, 'moreToggleHtml_'),
     extractFn(APP_JS, 'renderR4SnapshotCard_'),
     'globalThis.__api = { hasR4Data_, pickLatestR4Record_, renderR4SnapshotCard_, mergeScanRawFallback_, getState: () => state };'
@@ -332,7 +349,7 @@ function createR4Harness() {
   };
 }
 
-test('D1. R4 기본 노출(1·2순위) — DTC 없음 · 인젝터 편차/C1~C4 · 레일/부스트 최대편차 · DPF 차압/재생 주기 · IBS 전압 · 발전기 최대 · TC 오일/클러치 · 오일레벨 (3×3 9칸)', () => {
+test('D1. R4 기본 화면(v30) — 핵심 9칸 + 보조 6칸 = 15칸 전부 노출 · 8HP 클러치 표도 기본 · 펼침은 hidden + `더 보기`', () => {
   const h = createR4Harness();
   h.state.obdScans = [row29()];
   h.api.renderR4SnapshotCard_();
@@ -347,6 +364,7 @@ test('D1. R4 기본 노출(1·2순위) — DTC 없음 · 인젝터 편차/C1~C4 
   // C1~C4 컴팩트 4칸
   assert.equal((html.match(/class="inj-box /g) || []).length, 4);
   assert.ok(html.includes('+0.42') && html.includes('-0.32'));
+  // 핵심 9칸
   assert.equal(labelVal('인젝터 편차'), '0.42 mg');
   assert.equal(labelVal('레일 최대편차'), '18 bar');
   assert.equal(labelVal('부스트 최대편차'), '0.08 bar');
@@ -356,49 +374,55 @@ test('D1. R4 기본 노출(1·2순위) — DTC 없음 · 인젝터 편차/C1~C4 
   assert.equal(labelVal('TC 오일 열화도'), '48,200');
   assert.equal(labelVal('TC 클러치 마모도'), '315');
   assert.equal(labelVal('DPF 차압 / 재생 주기'), '20 hPa · 446 km');
-  assert.equal((html.match(/r4-core-grid[\s\S]*?<\/div>\s*<div id="r4AuxBody"/)[0].match(/class="metric-cell"/g) || []).length, 9, '핵심 9칸(3×3)');
-  // 기본 상태: 보조 영역은 hidden + 토글 `더 보기 (보조 항목)`
-  assert.ok(html.includes('<div id="r4AuxBody" class="r4-aux hidden">'));
+  // v29에서 접혀 있던 보조 6칸도 기본 화면에 전부 노출
+  assert.equal(labelVal('최고 연료온'), '42°C');
+  assert.equal(labelVal('EGR 개도율'), '38.5%');
+  assert.equal(labelVal('공회전 MAF'), '46.8 kg/h');
+  assert.equal(labelVal('IBS 전류'), '-2.4 A');
+  assert.equal(labelVal('배터리 온도'), '14.3°C');
+  assert.equal(labelVal('트립 연료소모'), '1.25 L');
+  const coreStart = html.indexOf('class="r4-metric-grid r4-core-grid"');
+  const coreHtml = html.slice(coreStart, html.indexOf('<div id="r4AllBody"'));
+  assert.equal((coreHtml.match(/class="metric-cell"/g) || []).length, 15, '기본 화면 15칸(핵심 9 + 보조 6)');
+  // 8HP 클러치 표도 기본 노출 + 펼침 영역(#r4AllBody)은 hidden
+  assert.ok(html.includes('clutch-table') && html.includes('Clutch E'), '8HP 클러치 표 기본');
+  assert.ok(html.includes('<div id="r4AllBody" class="r4-aux hidden">'));
   assert.ok(html.includes('id="r4MoreToggle"'));
   assert.ok(html.includes('aria-expanded="false"'));
-  assert.ok(html.includes('더 보기 (보조 항목)'));
+  assert.ok(html.includes('<span>더 보기</span>'));
+  assert.ok(!html.includes('더 보기 ('));
   assert.ok(!html.includes('>접기<'));
   assert.ok(!EMOJI_RE.test(html), '이모지 0');
 });
 
-test('D2. R4 3순위 보조(더 보기) — 최고 연료온 · EGR · 공회전 MAF · IBS 전류 · 배터리 온 · 트립 연료소모 · 8HP 클러치 표를 접힘 안에 두고, 토글 클릭 시 펼침/접힘', () => {
+test('D2. R4 더 보기 펼침(v30) — 기본 화면에 없는 나머지 진단 데이터(주행거리·냉각수·배터리 등) 노출 · 토글 클릭 시 펼침/접힘', () => {
   const h = createR4Harness();
   h.state.obdScans = [row29()];
   h.api.renderR4SnapshotCard_();
   const html = h.els.r4SnapshotBody.innerHTML;
-  const auxIdx = html.indexOf('id="r4AuxBody"');
+  const auxIdx = html.indexOf('id="r4AllBody"');
   const coreIdx = html.indexOf('class="r4-metric-grid r4-core-grid"');
+  assert.ok(auxIdx > coreIdx, '전체 진단 데이터 영역은 기본 그리드 뒤');
   const auxHtml = html.slice(auxIdx);
-  assert.ok(auxIdx > coreIdx, '보조 영역은 핵심 그리드 뒤');
-  assert.ok(auxHtml.includes('최고 연료온') && auxHtml.includes('42°C'));
-  assert.ok(auxHtml.includes('EGR 개도율') && auxHtml.includes('38.5%'));
-  assert.ok(auxHtml.includes('공회전 MAF') && auxHtml.includes('46.8 kg/h'));
-  assert.ok(auxHtml.includes('IBS 전류') && auxHtml.includes('-2.4 A'));
-  assert.ok(auxHtml.includes('배터리 온도') && auxHtml.includes('14.3°C'));
-  assert.ok(auxHtml.includes('트립 연료소모') && auxHtml.includes('1.25 L'));
-  assert.ok(auxHtml.includes('clutch-table') && auxHtml.includes('Clutch E'), '8HP 클러치 세부값(있는 경우)은 보조 안에');
-  assert.ok(!html.slice(0, auxIdx).includes('clutch-table'), '기본 노출엔 클러치 표 없음');
+  assert.ok(auxHtml.includes('주행거리') && auxHtml.includes('179,861 km'));
+  assert.ok(auxHtml.includes('냉각수 온도') && auxHtml.includes('86°C'));
+  assert.ok(auxHtml.includes('배터리 전압') && auxHtml.includes('14.3 V'));
   // 토글 클릭 → 펼침
   h.clickToggle();
   assert.equal(h.state.r4AuxExpanded, true);
   let html2 = h.els.r4SnapshotBody.innerHTML;
-  assert.ok(html2.includes('<div id="r4AuxBody" class="r4-aux">'));
+  assert.ok(html2.includes('<div id="r4AllBody" class="r4-aux">'));
   assert.ok(html2.includes('aria-expanded="true"'));
   assert.ok(html2.includes('<span>접기</span>'));
-  assert.ok(!html2.includes('더 보기 (보조 항목)'));
+  assert.ok(!html2.includes('더 보기'));
   // 다시 클릭 → 접힘
   h.clickToggle();
   assert.equal(h.state.r4AuxExpanded, false);
   html2 = h.els.r4SnapshotBody.innerHTML;
-  assert.ok(html2.includes('<div id="r4AuxBody" class="r4-aux hidden">'));
+  assert.ok(html2.includes('<div id="r4AllBody" class="r4-aux hidden">'));
 });
 
-test('D3. R4 DTC 있으면 빨강 배지 · 결측 데이터 0이어도 레이아웃 유지(핵심 10칸 모두 `-` · 토글 유지)', () => {
+test('D3. R4 DTC 있으면 빨강 배지 · 결측 데이터 0이어도 기본 15칸 모두 `-` 유지 · 추가 진단 데이터 없으면 토글 없음', () => {
   const h = createR4Harness();
   h.state.obdScans = [row29(fullRaw({ dtc_codes: 'P0401, P2002' }))];
   h.api.renderR4SnapshotCard_();
@@ -409,11 +433,11 @@ test('D3. R4 DTC 있으면 빨강 배지 · 결측 데이터 0이어도 레이�
   h.state.obdScans = [{ tx_id: 'nbt_empty', scanned_at: '2026-12-30T06:31:13Z', raw_json: JSON.stringify({ qr_version: 2 }) }];
   h.api.renderR4SnapshotCard_();
   const html = h.els.r4SnapshotBody.innerHTML;
-  const coreCount = (html.match(/r4-core-grid[\s\S]*?<\/div>\s*<div id="r4AuxBody"/)[0].match(/class="metric-cell"/g) || []).length;
-  assert.equal(coreCount, 9, '핵심 9칸 유지');
+  const corePart = html.slice(html.indexOf('class="r4-metric-grid r4-core-grid"'));
+  assert.equal((corePart.match(/class="metric-cell"/g) || []).length, 15, '기본 15칸 유지');
   assert.ok(html.includes('DTC 없음'));
-  assert.ok(html.includes('더 보기 (보조 항목)'));
-  assert.ok(html.includes('<div id="r4AuxBody" class="r4-aux hidden">'));
+  assert.ok(!html.includes('r4MoreToggle'), '추가 진단 데이터 없으면 토글 없음');
+  assert.ok(!html.includes('15칸'));
   assert.ok(!EMOJI_RE.test(html));
 });
 
@@ -469,7 +493,7 @@ function createAnalysisHarness() {
   };
 }
 
-test('E1. OBD 데이터 분석 — 설명 문구 0(실주행 기준·음수 차압·센서 오프셋 note 없음) · 기본은 핵심 3항목만(세부 sub 숨김) + `더 보기 (세부 항목)`', () => {
+test('E1. OBD 데이터 분석 — 설명 문구 0(실주행 기준·음수 차압·센서 오프셋 note 없음) · 기본은 핵심 3항목만(세부 sub 숨김) + `더 보기`', () => {
   const h = createAnalysisHarness();
   h.api.renderObdAnalysisSummary();
   const html = h.summary.innerHTML;
@@ -487,7 +511,9 @@ test('E1. OBD 데이터 분석 — 설명 문구 0(실주행 기준·음수 차�
   assert.ok(!html.includes('analysis-noise'));
   assert.ok(html.includes('id="obdAnalysisToggle"'));
   assert.ok(html.includes('aria-expanded="false"'));
-  assert.ok(html.includes('더 보기 (세부 항목)'));
+  assert.ok(html.includes('<span>더 보기</span>'));
+  assert.ok(!html.includes('세부 항목'));
+  assert.ok(!html.includes('더 보기 ('));
   assert.ok(!EMOJI_RE.test(html));
 });
 
@@ -503,7 +529,8 @@ test('E2. OBD 데이터 분석 — 더 보기 클릭 시 세부(sub) 표시 + `�
   assert.ok(html.includes('최고 냉각 88 / 오일 95°C'));
   assert.ok(html.includes('aria-expanded="true"'));
   assert.ok(html.includes('<span>접기</span>'));
-  assert.ok(!html.includes('더 보기 (세부 항목)'));
+  assert.ok(!html.includes('더 보기'));
+  assert.ok(html.includes('<span>접기</span>'));
   h.clickToggle();
   assert.equal(h.api.getState().obdAnalysisExpanded, false);
   assert.ok(!h.summary.innerHTML.includes('obd-insight-sub'));
@@ -562,6 +589,7 @@ function createTripHarness() {
     extractFn(APP_JS, 'recentToggleHtml_'),
     extractFn(APP_JS, 'allMoreBtnHtml_'),
     extractFn(APP_JS, 'moreToggleHtml_'),
+    extractFn(APP_JS, 'tripMpgSummaryHtml_'),
     extractFn(APP_JS, 'renderTripMpgCard_'),
     extractFn(APP_JS, 'openTripMpgAllModal_'),
     'globalThis.__api = { renderTripMpgCard_, openTripMpgAllModal_, getState: () => state };'
@@ -578,11 +606,12 @@ test('F1. 트립별 구간연비 접힘 — 요약은 최근 구간 가중평균
   h.api.renderTripMpgCard_();
   const html = h.els.tripMpgBody.innerHTML;
   assert.equal(h.els.tripMpgMeta.textContent, '12구간');
-  // 요약 셀 1개 = 가중평균만
-  assert.equal((html.match(/class="metric-cell"/g) || []).length, 1);
-  assert.ok(html.includes('최근 구간 가중평균'));
+  // v30: 요약 셀 2개 = 좌우 큰 카드(최근 구간 · 가중 평균)
+  assert.equal((html.match(/class="metric-cell"/g) || []).length, 2);
+  assert.ok(html.includes('<div class="m-label">최근 구간</div>'));
+  assert.ok(html.includes('<div class="m-label">가중 평균 (Σkm / ΣL)</div>'));
   assert.ok(html.includes(`${res.weightedAvgKmPerL.toFixed(1)}<span class="trip-mpg-unit"> km/L</span>`));
-  assert.ok(!html.includes('trip-mpg-cell-sub'));
+  assert.ok(html.includes('trip-mpg-summary') && !html.includes('trip-mpg-summary single'));
   assert.ok(!html.includes('field-hint'));
   assert.ok(!html.includes('trip-mpg-caption'));
   assert.ok(!html.includes('누적 중'));
@@ -591,13 +620,17 @@ test('F1. 트립별 구간연비 접힘 — 요약은 최근 구간 가중평균
   // 최신 구간이 맨 위 (segments 마지막)
   const latest = res.segments[res.segments.length - 1];
   assert.ok(html.includes(`${latest.kmPerL.toFixed(1)}<span class="trip-mpg-unit"> km/L</span>`));
-  assert.ok(html.includes('더 보기 (전체 12건)'));
+  assert.ok(html.includes('<span>더 보기</span>'));
+  assert.ok(!html.includes('더 보기 ('), 'v30: 괄호 설명·건수 없음');
   assert.ok(html.includes('aria-expanded="false"'));
   assert.ok(!html.includes('tripMpgAllMore'), '접힘에는 전체 보기 버튼 없음');
   assert.ok(!EMOJI_RE.test(html));
+  // 순서: 요약 2칸 카드 → 최근 1건 → 더 보기
+  assert.ok(html.indexOf('trip-mpg-summary') < html.indexOf('class="trip-mpg-row"'));
+  assert.ok(html.indexOf('class="trip-mpg-row"') < html.indexOf('tripMpgToggle'));
 });
 
-test('F2. 트립별 구간연비 펼침 — 최근 10구간 + 맨 아래 `전체 보기 (총 12구간)` + `접기 (최근 1건)`', () => {
+test('F2. 트립별 구간연비 펼침 — 최근 10구간 + 맨 아래 `전체 보기` + `접기`', () => {
   const h = createTripHarness();
   h.state.obdScans = preciseScans(12);
   h.state.tripMpgExpanded = true;
@@ -605,8 +638,9 @@ test('F2. 트립별 구간연비 펼침 — 최근 10구간 + 맨 아래 `전체
   const html = h.els.tripMpgBody.innerHTML;
   assert.equal((html.match(/class="trip-mpg-row"/g) || []).length, 10, '펼침은 최근 10구간');
   assert.ok(html.includes('id="tripMpgAllMore"'));
-  assert.ok(html.includes('전체 보기 (총 12구간)'));
-  assert.ok(html.includes('접기 (최근 1건)'));
+  assert.ok(html.includes('<span>전체 보기</span>'));
+  assert.ok(html.includes('<span>접기</span>'));
+  assert.ok(!html.includes('더 보기 (') && !html.includes('접기 (') && !html.includes('전체 보기 ('), 'v30: 버튼 라벨 괄호 0');
   assert.ok(html.includes('aria-expanded="true"'));
   // 전체 보기 버튼은 목록(10행) 뒤 · 접기 토글은 그 아래
   assert.ok(html.indexOf('tripMpgAllMore') > html.lastIndexOf('class="trip-mpg-row"'));
@@ -619,7 +653,8 @@ test('F3. 트립별 구간연비 전체 보기 모달 — 전체 12구간 목록
   h.api.openTripMpgAllModal_();
   assert.equal(h.modal.title, '트립별 구간연비 전체 (12구간)');
   assert.equal((h.modal.html.match(/class="trip-mpg-row"/g) || []).length, 12);
-  assert.ok(h.modal.html.includes('최근 구간 가중평균'));
+  assert.ok(h.modal.html.includes('<div class="m-label">최근 구간</div>'));
+  assert.ok(h.modal.html.includes('가중 평균 (Σkm / ΣL)'));
   assert.ok(!EMOJI_RE.test(h.modal.html));
 });
 
@@ -631,7 +666,7 @@ test('F4. 트립별 구간연비 10구간 이하 — 펼쳐도 전체 보기 버
   let html = h.els.tripMpgBody.innerHTML;
   assert.equal((html.match(/class="trip-mpg-row"/g) || []).length, 7);
   assert.ok(!html.includes('tripMpgAllMore'));
-  assert.ok(html.includes('접기 (최근 1건)'));
+  assert.ok(html.includes('<span>접기</span>'));
 
   h.state.obdScans = [];
   h.api.renderTripMpgCard_();
@@ -670,18 +705,19 @@ test('G1. collapseRecentRows_ — 접힘 3건 / 펼침 10건 상한 / 트립연�
   assert.equal(api.allMoreBtnHtml_('b', 10), '');
   assert.equal(api.allMoreBtnHtml_('b', 9), '');
   const btn = api.allMoreBtnHtml_('b', 15);
-  assert.ok(btn.includes('id="b"') && btn.includes('전체 보기 (총 15건)') && btn.includes('stroke-width="1.5"') && btn.includes('record-all-btn'));
+  assert.ok(btn.includes('id="b"') && btn.includes('<span>전체 보기</span>') && btn.includes('stroke-width="1.5"') && btn.includes('record-all-btn'));
+  assert.ok(!btn.includes('('), 'v30: 전체 보기 괄호 없음');
   assert.ok(!EMOJI_RE.test(btn));
-  // 더 보기 토글 문구
+  // 더 보기 토글 문구 (v30: 괄호 설명·건수 제거)
   const t = api.recentToggleHtml_('t', 'c', false, 15);
-  assert.ok(t.includes('더 보기 (전체 15건)') && t.includes('aria-expanded="false"') && t.includes('stroke-width="1.5"'));
+  assert.ok(t.includes('<span>더 보기</span>') && t.includes('aria-expanded="false"') && t.includes('stroke-width="1.5"'));
   const t2 = api.recentToggleHtml_('t', 'c', true, 15);
-  assert.ok(t2.includes('접기 (최근 3건)') && t2.includes('aria-expanded="true"'));
+  assert.ok(t2.includes('<span>접기</span>') && t2.includes('aria-expanded="true"'));
   assert.equal(api.recentToggleHtml_('t', 'c', false, 3), '');
   // 범용 토글
-  const mt = api.moreToggleHtml_('m', 'ct', false, '더 보기 (보조 항목)', '접기');
-  assert.ok(mt.includes('더 보기 (보조 항목)') && mt.includes('class="log-toggle record-more-btn"'));
-  const mt2 = api.moreToggleHtml_('m', 'ct', true, '더 보기 (보조 항목)', '접기');
+  const mt = api.moreToggleHtml_('m', 'ct', false);
+  assert.ok(mt.includes('<span>더 보기</span>') && mt.includes('class="log-toggle record-more-btn"'));
+  const mt2 = api.moreToggleHtml_('m', 'ct', true);
   assert.ok(mt2.includes('<span>접기</span>') && mt2.includes('aria-expanded="true"'));
 });
 
@@ -702,8 +738,8 @@ test('G2. 최신 스캔 이력 소스 계약 —collapseRecentRows_(list, histEx
   }
 });
 
-test('G3. CSS — R4 핵심/보조 · 트립연비 단일 요약 · 병합 스캔 카드 스타일 존재', () => {
-  for (const needle of ['.r4-core-head', '.r4-core-grid', '.r4-aux', '#obdScanCard .scan-result', '.obd-merge-sep', '.obd-import-block', '.trip-mpg-summary.single', '.record-all-btn']) {
+test('G3. CSS — R4 기본 그리드/펼침/클러치 · 트립연비 2칸 요약 · 병합 스캔 카드 스타일 존재', () => {
+  for (const needle of ['.r4-core-head', '.r4-core-grid', '.r4-clutch', '.r4-aux', '.r4-diag-grid', '#obdScanCard .scan-result', '.obd-merge-sep', '.obd-import-block', '.trip-mpg-summary', '.record-all-btn']) {
     assert.ok(CSS.includes(needle), `css 에 ${needle}`);
   }
 });

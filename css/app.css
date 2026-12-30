@@ -1470,19 +1470,19 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 #obdHistoryList > .log-toggle, #qrInboxList > .log-toggle { flex: 0 0 auto; }
 
 /* -------------------------------------------------------------------------- */
-/* v29: OBD 탭 개편 — R4 1·2순위 기본 + 3순위 보조 더 보기 · 트립연비 요약     */
+/* v29/v30: OBD 탭 개편 — R4 기본 전 항목 + 펼침 전체 진단데이터 · 트립연비 2칸 요약   */
 /*   · OBD 데이터 분석 접기 · OBD 스캔 + 주행요약 가져오기 병합 카드          */
 /* -------------------------------------------------------------------------- */
 .r4-core-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .r4-core-head .inj-label { margin: 0; }
 .r4-core-grid { margin-top: 8px; }
+.r4-clutch .clutch-table { margin-top: 8px; }
 .r4-aux { margin-top: 8px; }
-.r4-aux .clutch-table { margin-top: 8px; }
+.r4-diag-grid .metric-cell .m-val { white-space: normal; overflow-wrap: anywhere; }
 #r4SnapshotBody > .log-toggle { margin-top: 8px; }
 
 #obdAnalysisSummary > .log-toggle { margin-top: 10px; }
 
-.trip-mpg-summary.single { grid-template-columns: 1fr; }
 #tripMpgBody > .trip-mpg-list { margin-top: 0; }
 #tripMpgBody > .record-all-btn { margin-top: 8px; }
 #tripMpgBody > .log-toggle { margin-top: 8px; }
