@@ -197,6 +197,7 @@ function createTripHarness() {
     'const TRIP_MPG_COLLAPSED_COUNT = 1;',
     extractFn(APP_JS, 'esc'),
     extractFn(APP_JS, 'shortKst_'),
+    extractFn(APP_JS, 'tripMpgDate_'),
     extractFn(APP_JS, 'fmtTripQty_'),
     extractFn(APP_JS, 'fmtTripMpg_'),
     extractFn(APP_JS, 'fmtTripFuelL_'),
@@ -215,7 +216,7 @@ function createTripHarness() {
   return { api: sandbox.__api, els, modal, state: sandbox.state };
 }
 
-test('C1. 트립별 구간연비 접힘 — 상단 좌우 2칸 큰 카드(최근 구간 · 가중 평균) → 최근 1건 → `더 보기` (괄호 0)', () => {
+test('C1. 트립별 구간연비 접힘 — 상단 좌우 2칸 큰 카드(최근 구간 · 가중 평균) → 중복 행 0 → `더 보기` (괄호 0)', () => {
   const h = createTripHarness();
   h.state.obdScans = preciseScans(12);
   const res = computeTripFuelEfficiency(h.state.obdScans);
@@ -223,22 +224,24 @@ test('C1. 트립별 구간연비 접힘 — 상단 좌우 2칸 큰 카드(최근
   h.api.renderTripMpgCard_();
   const html = h.els.tripMpgBody.innerHTML;
   assert.equal(h.els.tripMpgMeta.textContent, '12구간');
-  // 좌우 2칸 큰 카드 (v28 원래 마크업·클래스)
+  // 좌우 2칸 큰 카드 (v28 원래 마크업·클래스) · v32: 라벨 단순화
   assert.equal((html.match(/class="metric-cell"/g) || []).length, 2, '요약 2칸');
   assert.ok(html.includes('<div class="metric-grid trip-mpg-summary">'));
   assert.ok(html.includes('<div class="m-label">최근 구간</div>'));
-  assert.ok(html.includes('<div class="m-label">가중 평균 (Σkm / ΣL)</div>'));
+  assert.ok(html.includes('<div class="m-label">평균</div>'));
+  assert.ok(!html.includes('가중 평균'), 'v32b: 가중 평균 문구 제거');
+  assert.ok(!html.includes('Σkm'), 'v32: 평균 수식 제거');
   assert.ok(html.includes('trip-mpg-cell-sub'), 'v28 카드 서브라인 복원');
   const latest = res.segments[res.segments.length - 1];
-  assert.equal((html.match(/class="trip-mpg-row"/g) || []).length, 1, '최근 1건만');
+  assert.equal((html.match(/class="trip-mpg-row"/g) || []).length, 0, 'v32: 접힘 중복 행 0');
+  assert.ok(!html.includes('id="tripMpgList"'), 'v32: 접힘 목록 없음');
   assert.ok(html.includes(`${latest.kmPerL.toFixed(1)}<span class="trip-mpg-unit"> km/L</span>`));
   assert.ok(html.includes(`${res.weightedAvgKmPerL.toFixed(1)}<span class="trip-mpg-unit"> km/L</span>`));
   assert.ok(html.includes('<span>더 보기</span>'));
   assert.ok(!html.includes('더 보기 ('), '괄호 설명·건수 제거');
   assert.ok(!html.includes('field-hint') && !html.includes('trip-mpg-caption') && !html.includes('누적 중'));
-  // 순서: 요약 2칸 → 최근 1건 → 더 보기
-  assert.ok(html.indexOf('trip-mpg-summary') < html.indexOf('class="trip-mpg-row"'));
-  assert.ok(html.indexOf('class="trip-mpg-row"') < html.indexOf('tripMpgToggle'));
+  // 순서: 요약 2칸 → 더 보기 (v32: 중복 행 없음)
+  assert.ok(html.indexOf('trip-mpg-summary') < html.indexOf('tripMpgToggle'));
   assert.ok(!html.includes('tripMpgAllMore'));
   assert.ok(!EMOJI_RE.test(html));
 });
@@ -267,7 +270,9 @@ test('C3. 트립별 구간연비 전체 보기 모달 — 제목·전체 12구�
   assert.equal((h.modal.html.match(/class="trip-mpg-row"/g) || []).length, 12);
   assert.equal((h.modal.html.match(/class="metric-cell"/g) || []).length, 2);
   assert.ok(h.modal.html.includes('<div class="m-label">최근 구간</div>'));
-  assert.ok(h.modal.html.includes('가중 평균 (Σkm / ΣL)'));
+  assert.ok(h.modal.html.includes('<div class="m-label">평균</div>'));
+  assert.ok(!h.modal.html.includes('가중 평균'), 'v32b: 가중 평균 문구 제거');
+  assert.ok(!h.modal.html.includes('Σkm'), 'v32: 수식 제거');
   assert.ok(!EMOJI_RE.test(h.modal.html));
 
   h.state.obdScans = preciseScans(7);

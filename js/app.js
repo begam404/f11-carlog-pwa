@@ -74,7 +74,7 @@ import { QrTripCollector, createQrScanner, decodeQrFromImageFile, formatVideoDia
 
 const $ = (id) => document.getElementById(id);
 /** 화면에 표시하는 앱 버전 (sw.js CACHE_NAME·index.html ?v= 와 같이 올린다) */
-const APP_VERSION = 'v31';
+const APP_VERSION = 'v32';
 
 const state = {
   settings: {
@@ -2225,10 +2225,17 @@ function tripSegHintText_(hint) {
   return '';
 }
 
+/* v32: 요약·목록 서브 1줄용 짧은 표기 — `+`·`소모 ` 제거, 단위 밀착(25km / 1.25L) */
 function tripSegDeltaText_(s) {
   return s.precise
-    ? `+${fmtTripQty_(s.distanceKm)} km / 소모 ${fmtTripFuelL_(s.fuelL)}L`
-    : `+${fmtTripQty_(s.distanceKm)} km / -${fmtTripQty_(s.fuelL)} L`;
+    ? `${fmtTripQty_(s.distanceKm)}km / ${fmtTripFuelL_(s.fuelL)}L`
+    : `${fmtTripQty_(s.distanceKm)}km / -${fmtTripQty_(s.fuelL)}L`;
+}
+
+/* v32: 요약 카드 좌측 서브용 날짜 — MM.DD 만 (시간·연도 생략) */
+function tripMpgDate_(stamp) {
+  const m = /^\d{4}-(\d{2})-(\d{2})(?: |$)/.exec(String(stamp || ''));
+  return m ? `${m[1]}.${m[2]}` : shortKst_(stamp);
 }
 
 function tripMpgRowHtml_(s) {
@@ -2243,7 +2250,7 @@ function tripMpgRowHtml_(s) {
   `;
 }
 
-/* v30: v28의 좌우 2칸 큰 카드 요약(최근 구간 · 가중 평균) 복원 — 카드·전체 보기 모달 공용 */
+/* v32b: 좌우 2칸 큰 카드 요약(최근 구간 · 평균) — 카드·전체 보기 모달 공용, 수식·중복 문구 0 */
 function tripMpgSummaryHtml_(res) {
   const latest = res.latest;
   if (!latest) return '';
@@ -2252,12 +2259,12 @@ function tripMpgSummaryHtml_(res) {
       <div class="metric-cell">
         <div class="m-label">최근 구간</div>
         <div class="m-val">${fmtTripMpg_(latest.kmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
-        <div class="trip-mpg-cell-sub num">${esc(shortKst_(latest.ts))} · ${esc(tripSegDeltaText_(latest))}</div>
+        <div class="trip-mpg-cell-sub num">${esc(tripMpgDate_(latest.ts))} · ${esc(tripSegDeltaText_(latest))}</div>
       </div>
       <div class="metric-cell">
-        <div class="m-label">가중 평균 (Σkm / ΣL)</div>
+        <div class="m-label">평균</div>
         <div class="m-val">${fmtTripMpg_(res.weightedAvgKmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
-        <div class="trip-mpg-cell-sub num">${res.segmentCount}구간 · ${fmtTripQty_(res.totalDistanceKm)} km / ${fmtTripQty_(res.totalFuelL)} L</div>
+        <div class="trip-mpg-cell-sub num">${fmtTripQty_(res.totalDistanceKm)}km / ${fmtTripQty_(res.totalFuelL)}L</div>
       </div>
     </div>`;
 }
@@ -2272,18 +2279,19 @@ function renderTripMpgCard_() {
     body.innerHTML = '<div class="empty-state">구간연비를 계산할 주행요약이 아직 없습니다.</div>';
     return;
   }
-  // v30: 상단 좌우 2칸 큰 카드(최근 구간 · 가중 평균) → 최근 1건 → 더 보기(10구간) → 전체 보기 모달
+  // v32: 상단 좌우 2칸 큰 카드(최근 구간 · 평균) → 접힘은 중복 행 없이 `더 보기`만 → 펼침은 최근 10구간 → 전체 보기 + 접기
   const all = res.segments.slice().reverse();
   const expanded = Boolean(state.tripMpgExpanded);
-  const shown = collapseRecentRows_(all, expanded, TRIP_MPG_COLLAPSED_COUNT);
+  const shown = expanded ? collapseRecentRows_(all, true, TRIP_MPG_COLLAPSED_COUNT) : [];
   const rowsHtml = shown.map(tripMpgRowHtml_).join('');
+  const listHtml = expanded ? `<div class="trip-mpg-list" id="tripMpgList">${rowsHtml}</div>` : '';
   const allBtnHtml = expanded && all.length > OBD_EXPANDED_LIMIT
     ? allMoreBtnHtml_('tripMpgAllMore', all.length)
     : '';
   const toggleHtml = recentToggleHtml_('tripMpgToggle', 'tripMpgList', expanded, all.length, TRIP_MPG_COLLAPSED_COUNT);
   body.innerHTML = `
     ${tripMpgSummaryHtml_(res)}
-    <div class="trip-mpg-list" id="tripMpgList">${rowsHtml}</div>
+    ${listHtml}
     ${allBtnHtml}
     ${toggleHtml}
   `;
@@ -5501,7 +5509,7 @@ async function boot() {
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=31').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=32').catch(() => {});
   }
 
   await applyLatestObdOdometer_();
