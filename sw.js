@@ -1,4 +1,4 @@
-const CACHE_NAME = 'f11-carlog-v29';
+const CACHE_NAME = 'f11-carlog-v30';
 const APP_SHELL = [
   './',
   './index.html',

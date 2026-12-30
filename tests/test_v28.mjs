@@ -121,6 +121,14 @@ function createR4Harness() {
     extractFn(APP_JS, 'mergeScanRawFallback_'),
     extractFn(APP_JS, 'hasR4Data_'),
     extractFn(APP_JS, 'pickLatestR4Record_'),
+    extractFn(APP_JS, 'r4DiagSpec_'),
+    extractFn(APP_JS, 'r4DefaultShownKeys_'),
+    extractFn(APP_JS, 'r4IsMetaKey_'),
+    extractFn(APP_JS, 'r4DiagCanonicalKey_'),
+    extractFn(APP_JS, 'r4DiagOrder_'),
+    extractFn(APP_JS, 'r4FlattenDiag_'),
+    extractFn(APP_JS, 'r4DiagValueText_'),
+    extractFn(APP_JS, 'r4DiagRows_'),
     extractFn(APP_JS, 'moreToggleHtml_'),
     extractFn(APP_JS, 'renderR4SnapshotCard_'),
     'globalThis.__api = { hasR4Data_, pickLatestR4Record_, renderR4SnapshotCard_, mergeScanRawFallback_ };'
@@ -383,21 +391,23 @@ test('E1. collapseRecentRows_ — 접힘 기본 최근 3건 · 펼침 전체 · 
   assert.deepEqual(h.api.collapseRecentRows_(items.slice(0, 2), false).map((x) => x.n), [0, 1]);
 });
 
-test('E2. recentToggleHtml_ — 접힘 `더 보기 (전체 N건)` ↔ 펼침 `접기 (최근 3건)` · .log-toggle · aria-expanded · 1.5px SVG', () => {
+test('E2. recentToggleHtml_ — 접힘 `더 보기` ↔ 펼침 `접기` · .log-toggle · aria-expanded · 1.5px SVG (v30: 괄호 설명·건수 제거)', () => {
   const h = createQrInboxHarness();
   const collapsed = h.api.recentToggleHtml_('obdHistoryToggle', 'obdHistoryList', false, 41);
   assert.ok(collapsed.includes('class="log-toggle record-more-btn"'));
   assert.ok(collapsed.includes('id="obdHistoryToggle"'));
   assert.ok(collapsed.includes('aria-controls="obdHistoryList"'));
   assert.ok(collapsed.includes('aria-expanded="false"'));
-  assert.ok(collapsed.includes('더 보기 (전체 41건)'));
+  assert.ok(collapsed.includes('<span>더 보기</span>'));
+  assert.ok(!collapsed.includes('('), '괄호 설명·건수 없음');
   assert.ok(collapsed.includes('stroke-width="1.5"'));
   assert.ok(!EMOJI_RE.test(collapsed));
 
   const expanded = h.api.recentToggleHtml_('obdHistoryToggle', 'obdHistoryList', true, 41);
   assert.ok(expanded.includes('aria-expanded="true"'));
-  assert.ok(expanded.includes('접기 (최근 3건)'));
+  assert.ok(expanded.includes('<span>접기</span>'));
   assert.ok(!expanded.includes('더 보기'));
+  assert.ok(!expanded.includes('('));
 
   assert.equal(h.api.recentToggleHtml_('x', 'y', false, 3), '', '3건 이하면 토글 없음');
   assert.equal(h.api.recentToggleHtml_('x', 'y', false, 0), '');
