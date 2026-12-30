@@ -4,7 +4,7 @@
  * 실행: `node --test tests/test_v28.mjs` (또는 `npm test`)
  *  A. 버전 범프 v28 일관성(sw.js·index.html·js/app.js·package.json·README) · 무관 영역 계약 유지
  *  B. R4 진단 스냅샷 — `TC 오일 열화도`·`TC 클러치 마모도` 라벨 · 28열 sync_all 행의 raw_json 폴백 병합
- *  C. OBD 탭 구조 — 프로브 삭제 · 카드 순서(qrScan → 최신 스캔 이력 → … → R4 → 주행요약 가져오기 최하단)
+ *  C. OBD 탭 구조 — 프로브 삭제 · 카드 순서(qrScan → R4 → 최신 스캔 이력 → … → 주행요약 가져오기 최하단, v29)
  *  D. iDrive QR 회수 카드 — 설명 문구 제거 · 1탭 카드 패턴(.card/.card-header) · QR 회수함 목록 통합
  *  E. 최근 기록 접기 — 1탭처럼 기본 최근 3건 + `더 보기 (전체 N건)` ↔ `접기 (최근 3건)` 토글
  */
@@ -41,17 +41,22 @@ function obdSectionHtml_() {
 /* -------------------------------------------------------------------------- */
 /* A. 버전 범프 v28 · 무관 영역                                                  */
 /* -------------------------------------------------------------------------- */
-test('A1. v28 버전 범프 일관성 — sw.js · index.html · app.js · package.json · README', () => {
-  assert.ok(SW_JS.includes("const CACHE_NAME = 'f11-carlog-v28';"));
-  assert.ok(!SW_JS.includes('f11-carlog-v27'));
-  assert.equal((INDEX_HTML.match(/\?v=28/g) || []).length, 4, 'index.html ?v=28 는 4곳');
-  assert.ok(!INDEX_HTML.includes('?v=27'));
-  assert.ok(APP_JS.includes("const APP_VERSION = 'v28';"));
-  assert.ok(APP_JS.includes('./sw.js?v=28'));
-  assert.ok(!APP_JS.includes('./sw.js?v=27'));
-  assert.equal(PKG.version, '28.0.0');
+test('A1. v28 버전 범프 일관성 — sw.js · index.html · app.js · package.json · README (v29 이상, 파일 간 버전 동일)', () => {
+  // v29+: 릴리스마다 버전이 올라가므로 v28 이상인지 + 파일 간 버전이 모두 같은지만 확인한다(현재 버전 고정은 최신 릴리스 테스트가 한다)
+  const cache = SW_JS.match(/const CACHE_NAME = 'f11-carlog-v(\d+)';/);
+  assert.ok(cache, 'sw.js CACHE_NAME 형식');
+  const ver = Number(cache[1]);
+  assert.ok(ver >= 28, `버전이 v28 이상이어야 한다: v${ver}`);
+  assert.ok(!SW_JS.includes(`f11-carlog-v${ver - 1}`));
+  assert.equal((INDEX_HTML.match(new RegExp(`\\?v=${ver}`, 'g')) || []).length, 4, `index.html ?v=${ver} 는 4곳`);
+  assert.ok(!INDEX_HTML.includes(`?v=${ver - 1}`));
+  assert.ok(APP_JS.includes(`const APP_VERSION = 'v${ver}';`));
+  assert.ok(APP_JS.includes(`./sw.js?v=${ver}`));
+  assert.ok(!APP_JS.includes(`./sw.js?v=${ver - 1}`));
+  assert.equal(PKG.version, `${ver}.0.0`);
   assert.ok(PKG.scripts.test.includes('tests/test_v28.mjs'));
   assert.ok(README.includes('**v28**'));
+  assert.ok(README.includes(`**v${ver}**`));
 });
 
 test('A2. 무관 영역 계약 유지 — F11QR_FUEL_TANK_L 70 · 탱크 기본 67 · qr-codec/qr-scanner 무변경 계약', () => {
@@ -100,7 +105,7 @@ function createR4Harness() {
   const sandbox = {
     console,
     $: (id) => els[id] || null,
-    state: { obdScans: [], qrTrips: [] },
+    state: { obdScans: [], qrTrips: [], r4AuxExpanded: false },
     formatNumber,
     formatKstTimestamp_,
     r4ExtToObdCols
@@ -116,6 +121,7 @@ function createR4Harness() {
     extractFn(APP_JS, 'mergeScanRawFallback_'),
     extractFn(APP_JS, 'hasR4Data_'),
     extractFn(APP_JS, 'pickLatestR4Record_'),
+    extractFn(APP_JS, 'moreToggleHtml_'),
     extractFn(APP_JS, 'renderR4SnapshotCard_'),
     'globalThis.__api = { hasR4Data_, pickLatestR4Record_, renderR4SnapshotCard_, mergeScanRawFallback_ };'
   ].join('\n\n');
@@ -128,12 +134,13 @@ function createQrInboxHarness() {
   let toggleHandler = null;
   let toggleEl = null;
   const listEl = {
+    classList: makeClassList(['hidden']),
     get innerHTML() { return listHtml; },
     set innerHTML(v) { listHtml = String(v); toggleEl = null; toggleHandler = null; },
     querySelectorAll: () => [],
     addEventListener: () => {}
   };
-  const metaEl = { textContent: '' };
+  const metaEl = { textContent: '', classList: makeClassList(['hidden']) };
   const retryBtn = { textContent: '', classList: makeClassList(['hidden']) };
   const $ = (id) => {
     if (id === 'qrInboxList') return listEl;
@@ -148,10 +155,12 @@ function createQrInboxHarness() {
     }
     return null;
   };
-  const sandbox = { console, $ };
+  const sandbox = { console, $, openAllCollectedDataModal_: () => {} };
   vm.createContext(sandbox);
   const code = [
     'const OBD_RECENT_COLLAPSED_COUNT = 3;',
+    'const OBD_EXPANDED_LIMIT = 10;',
+    'const TRIP_MPG_COLLAPSED_COUNT = 1;',
     `const ICON_CHEVRON = '<svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>';`,
     'let state = { qrTrips: [], qrInboxExpanded: false };',
     "function formatTripScannedAt_(t) { return (t && t.scanned_at) || '시각 미기록'; }",
@@ -160,8 +169,11 @@ function createQrInboxHarness() {
     'function openQrTripDetailModal_() {}',
     'function retryQrTrip_() {}',
     extractFn(APP_JS, 'esc'),
+    extractFn(APP_JS, 'isQrPendingStatus_'),
     extractFn(APP_JS, 'collapseRecentRows_'),
     extractFn(APP_JS, 'recentToggleHtml_'),
+    extractFn(APP_JS, 'allMoreBtnHtml_'),
+    extractFn(APP_JS, 'moreToggleHtml_'),
     extractFn(APP_JS, 'renderQrInbox'),
     'globalThis.__api = { renderQrInbox, collapseRecentRows_, recentToggleHtml_, getState: () => state, setTrips: (t) => { state.qrTrips = t; } };'
   ].join('\n\n');
@@ -278,17 +290,15 @@ test('C1. 프로브 섹션 삭제 — OBD 탭에 probe.html·프로브 카드가
   assert.ok(SW_JS.includes("'./probe.html'"));
 });
 
-test('C2. OBD 탭 카드 순서 — iDrive QR 회수 → 최신 스캔 이력 → … → R4 진단 스냅샷 → 주행요약 가져오기(최하단)', () => {
+test('C2. OBD 탭 카드 순서(v29) — iDrive QR 회수 → R4 진단 스냅샷 → OBD 데이터 분석 → 트립별 구간연비 → 최신 스캔 이력 → OBD 스캔+주행요약 가져오기(병합·최하단)', () => {
   const obd = obdSectionHtml_();
   const marks = [
     ['id="qrScanCard"', '<h2 class="card-title">iDrive QR 회수</h2>'],
-    ['id="obdHistoryCard"', '<h2 class="card-title">최신 스캔 이력</h2>'],
+    ['id="r4SnapshotCard"', '<h2 class="card-title">R4 진단 스냅샷</h2>'],
     ['id="obdAnalysisCard"', '<h2 class="card-title">OBD 데이터 분석</h2>'],
     ['id="tripMpgCard"', '<h2 class="card-title">트립별 구간연비</h2>'],
-    ['<div class="obd-action-title">OBD 스캔</div>', null],
-    ['id="obdResultCard"', '<h2 class="card-title">스캔 결과</h2>'],
-    ['id="r4SnapshotCard"', '<h2 class="card-title">R4 진단 스냅샷</h2>'],
-    ['id="tripImportCard"', '<div class="obd-action-title">주행요약 가져오기</div>']
+    ['id="obdHistoryCard"', '<h2 class="card-title">최신 스캔 이력</h2>'],
+    ['id="obdScanCard"', '<h2 class="card-title">OBD 스캔</h2>']
   ];
   const pos = marks.map(([needle, title]) => {
     const i = obd.indexOf(needle);
@@ -299,15 +309,22 @@ test('C2. OBD 탭 카드 순서 — iDrive QR 회수 → 최신 스캔 이력 �
   for (let i = 1; i < pos.length; i++) {
     assert.ok(pos[i] > pos[i - 1], `카드 순서가 어긋났다: ${marks[i][0]} (${pos[i]}) <= ${marks[i - 1][0]} (${pos[i - 1]})`);
   }
-  // 주행요약 가져오기 뒤에는 다른 카드가 없다 (최하단)
-  const afterTrip = obd.slice(obd.indexOf('id="tripImportCard"'));
-  assert.ok(!/<div[^>]*class="(?:card|obd-action-card)"/.test(afterTrip), '주행요약 가져오기 뒤에 다른 카드 없음');
-  assert.ok(afterTrip.includes('id="tripJsonFile"'));
-  assert.ok(afterTrip.includes('id="btnSaveTripJson"'));
-  // R4 카드가 주행요약 가져오기 바로 위
-  const tripIdx = obd.indexOf('id="tripImportCard"');
-  const between = obd.slice(obd.indexOf('id="r4SnapshotCard"'), obd.lastIndexOf('<div', tripIdx));
-  assert.ok(!/<div[^>]*class="(?:card|obd-action-card)"/.test(between), 'R4 진단 스냅샷 바로 아래에 주행요약 가져오기');
+  // R4 진단 스냅샷은 iDrive QR 회수 바로 아래 (사이에 다른 카드 없음)
+  const qrIdx = obd.indexOf('id="qrScanCard"');
+  const r4Idx = obd.indexOf('id="r4SnapshotCard"');
+  const betweenQrR4 = obd.slice(qrIdx, obd.lastIndexOf('<div', r4Idx));
+  assert.ok(!/<div[^>]*class="(?:card|obd-action-card)"/.test(betweenQrR4), 'iDrive QR 회수 바로 아래에 R4 진단 스냅샷');
+  // 최하단 카드 = 병합된 OBD 스캔 카드 (#tripImportCard · 숨김 #obdResultCard 를 포함)
+  const scanIdx = obd.indexOf('id="obdScanCard"');
+  assert.equal(obd.lastIndexOf('<div class="card"'), obd.lastIndexOf('<div class="card" id="obdScanCard">'), 'OBD 스캔 카드가 마지막 최상위 카드');
+  const afterScan = obd.slice(scanIdx);
+  assert.ok(afterScan.includes('id="tripImportCard"'), '주행요약 가져오기 블록이 병합 카드 안');
+  assert.ok(afterScan.includes('id="tripJsonFile"'));
+  assert.ok(afterScan.includes('id="btnSaveTripJson"'));
+  assert.ok(afterScan.includes('id="btnObdScan"'), 'BLE 스캔 버튼이 병합 카드 안');
+  assert.ok(afterScan.includes('id="obdResultCard" class="scan-result hidden"'), '스캔 결과는 hidden 상태로 병합 카드 안');
+  assert.ok(afterScan.includes('id="obdMetricsGrid"'));
+  assert.ok(afterScan.includes('id="obdDtcBox"'));
 });
 
 /* -------------------------------------------------------------------------- */
@@ -403,7 +420,7 @@ test('E3. 소스 계약 — 최신 스캔 이력·iDrive QR 회수 둘 다 같�
   assert.ok(qrInbox.includes('state.qrInboxExpanded = !state.qrInboxExpanded;'));
 });
 
-test('E4. renderQrInbox — 5건 중 접힌 상태에선 최신 3행 + 더 보기 토글, 토글 클릭 시 5행 + 접기 토글 · 상태/에러 표시 유지', () => {
+test('E4. renderQrInbox — 업로드 실패/대기 건만 표시(UPLOADED·DUPLICATE 제외) · 0건이면 목록 비움·숨김 · 상태/에러 표시 유지', () => {
   const h = createQrInboxHarness();
   const mk = (i, status, err = '') => ({
     tx_id: `nbt_20261230_15000${i}_${i}`,
@@ -414,31 +431,30 @@ test('E4. renderQrInbox — 5건 중 접힌 상태에선 최신 3행 + 더 보�
     last_error: err,
     payload: { scanned_at: `2026-12-30 15:3${i}`, qr_version: 2, trip_km: 10 + i }
   });
+  // 성공 4건(UPLOADED 3 + DUPLICATE 1) + 실패 1건 → 목록에는 실패 1건만
   h.api.setTrips([mk(1, 'UPLOADED'), mk(2, 'UPLOADED'), mk(3, 'DUPLICATE'), mk(4, 'FAILED', '네트워크 오류'), mk(5, 'UPLOADED')]);
   h.api.renderQrInbox();
 
-  assert.equal(h.metaEl.textContent, '5건', '헤더 건수는 전체 건수');
-  assert.equal(h.rowCount(), 3, '접힘 기본 최근 3건만');
-  assert.ok(h.listEl.innerHTML.includes('id="qrInboxToggle"'));
-  assert.ok(h.listEl.innerHTML.includes('더 보기 (전체 5건)'));
-  assert.ok(h.listEl.innerHTML.includes('aria-expanded="false"'));
-  // 접힌 목록 = 최신 3건(received_at 내림차순: 5,4,3) → FAILED 행의 에러 표시가 보인다
+  assert.equal(h.metaEl.textContent, '대기/실패 1건', '헤더에는 실패/대기 건수만');
+  assert.equal(h.metaEl.classList.contains('hidden'), false);
+  assert.equal(h.listEl.classList.contains('hidden'), false);
+  assert.equal(h.rowCount(), 1, '실패/대기 1건만 표시');
+  assert.ok(!h.listEl.innerHTML.includes('id="qrInboxToggle"'), '1건이면 더 보기 토글 없음');
   assert.ok(h.listEl.innerHTML.includes('네트워크 오류'));
   assert.ok(h.listEl.innerHTML.includes('qr-err'));
+  assert.ok(h.listEl.innerHTML.includes('data-qr-retry'), '실패/대기 행에만 재전송 버튼');
   assert.ok(h.listEl.innerHTML.includes('class="badge"'));
   assert.ok(!h.listEl.innerHTML.includes('qr-txid'), 'tx_id 행은 1탭 행 구성에 맞게 제거(상세 모달에 유지)');
   assert.equal(h.retryBtn.classList.contains('hidden'), false, '실패·대기 있으면 재전송 버튼 표시');
   assert.equal(h.retryBtn.textContent, '실패·대기 1건 재전송');
 
-  // 토글 클릭 → 전체 5건 + 접기 토글
-  h.clickToggle();
-  assert.equal(h.api.getState().qrInboxExpanded, true);
-  assert.equal(h.rowCount(), 5);
-  assert.ok(h.listEl.innerHTML.includes('접기 (최근 3건)'));
-  assert.ok(h.listEl.innerHTML.includes('aria-expanded="true"'));
-
-  // 다시 클릭 → 접힘 복귀
-  h.clickToggle();
-  assert.equal(h.api.getState().qrInboxExpanded, false);
-  assert.equal(h.rowCount(), 3);
+  // 모두 성공(UPLOADED·DUPLICATE) → 목록 비움·숨김, 카운트 생략, 재전송 숨김
+  h.api.setTrips([mk(1, 'UPLOADED'), mk(2, 'DUPLICATE')]);
+  h.api.renderQrInbox();
+  assert.equal(h.rowCount(), 0);
+  assert.equal(h.metaEl.textContent, '');
+  assert.equal(h.metaEl.classList.contains('hidden'), true);
+  assert.equal(h.listEl.classList.contains('hidden'), true);
+  assert.equal(h.listEl.innerHTML, '');
+  assert.equal(h.retryBtn.classList.contains('hidden'), true);
 });
