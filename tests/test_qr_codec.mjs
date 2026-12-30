@@ -2066,7 +2066,7 @@ test('N3. odometer_km 계약 — 양수만 Math.round 보존, null/0/음수/비�
   assert.equal(detectMaxOdometer([], [{ odometer_km: null }], 100000), 100000);
 });
 
-test('N4. F11QR v2 거부 — 접두/버전 불일치 · 예약 ext_bitmap(bit20+) · 범위 초과 · DTC/클러치 길이', () => {
+test('N4. F11QR v2 거부 — 접두/버전 불일치 · 예약 ext_bitmap(bit22+, v31) · 범위 초과 · DTC/클러치 길이', () => {
   const trip = mkR4Trip();
   const text = q.buildF11QrText(q.encodeF11QrPage([trip], { version: 2 }), 2);
   throwsCode(() => q.decodeF11QrPage('F11:1:' + text.slice('F11:2:'.length)), 'PREFIX_VERSION_MISMATCH');
@@ -2081,7 +2081,8 @@ test('N4. F11QR v2 거부 — 접두/버전 불일치 · 예약 ext_bitmap(bit20
     ...extBytes
   ]);
   const decRaw = (payload) => q.decodeF11QrPage(q.buildF11QrFrameRaw({ version: 2, payload }));
-  throwsCode(() => decRaw(recBase(1 << 21)), 'RESERVED_EXT_BITMAP');
+  // v31: bit21 은 8HP 적응값 사용 비트 — 예약 비트는 bit22..31
+  throwsCode(() => decRaw(recBase(1 << 22)), 'RESERVED_EXT_BITMAP');
   throwsCode(() => decRaw(recBase(1 << 31)), 'RESERVED_EXT_BITMAP');
   throwsCode(() => decRaw(recBase(1 << 15, [0])), 'BAD_FIELD'); // DTC 0개
   throwsCode(() => decRaw(recBase(1 << 16, [...q.encodeUvarint(20001), 0, 0, 0, 0, 0, 0, 0, 0, 0])), 'OUT_OF_RANGE'); // fill 상한 초과

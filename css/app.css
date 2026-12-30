@@ -1477,6 +1477,7 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .r4-core-head .inj-label { margin: 0; }
 .r4-core-grid { margin-top: 8px; }
 .r4-clutch .clutch-table { margin-top: 8px; }
+.r4-clutch .clutch-adapt-table { margin-top: 10px; }
 .r4-aux { margin-top: 8px; }
 .r4-diag-grid .metric-cell .m-val { white-space: normal; overflow-wrap: anywhere; }
 #r4SnapshotBody > .log-toggle { margin-top: 8px; }

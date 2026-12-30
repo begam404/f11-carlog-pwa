@@ -1,8 +1,10 @@
 /**
  * F11QR v1/v2 — iDrive QR 주행요약 codec (zero-dependency ES module, runs in browser & Node.js)
- *   v1 (`F11:1:`) 100% 하위호환. v2 (`F11:2:`, NEXT6 R4)는 레코드 끝에 ext_bitmap u32 LE(bit0..20) + 확장 필드,
+ *   v1 (`F11:1:`) 100% 하위호환. v2 (`F11:2:`, NEXT6 R4)는 레코드 끝에 ext_bitmap u32 LE(bit0..21) + 확장 필드,
  *   bit19 = odometer_km (uvarint ×1 km, 유효 1..2,000,000 km — 2026-12-28 와이어 계약),
- *   bit20 = trip_fuel_l (uvarint ×100 L, 유효 raw 1..20000 = 0.01..200.00 L — v24 NEXT6 R4 FUEL 계약).
+ *   bit20 = trip_fuel_l (uvarint ×100 L, 유효 raw 1..20000 = 0.01..200.00 L — v24 NEXT6 R4 FUEL 계약),
+ *   bit21 = 8HP 클러치 적응값 (10 × ZigZag svarint, scale 1 — v31 NEXT6 R5 계약:
+ *           clutch_a..e_adapt_mbar -1000..+1000 mbar → clutch_a..e_adapt_ms -200..+200 ms, 예약 마스크 0xFFC00000).
  *
  * 와이어 규격 (현무 님 확정 설계서 #87024 — 바이트 단위 고정)
  * ---------------------------------------------------------------------------
@@ -198,22 +200,31 @@ const FIELD_SPECS = Object.freeze([
 const SCANNED_BIT = 25;
 
 /* -------------------------------------------------------------------------- */
-/* F11QR v2 — NEXT6 R4 확장 필드 (ext_bitmap u32 LE, bit0..20 / bit21..31 = 0)   */
+/* F11QR v2 — NEXT6 R4 확장 필드 (ext_bitmap u32 LE, bit0..21 / bit22..31 = 0)   */
 /*   비트 오름차순 직렬화: 0..14 스칼라 → 15 DTC 블록 → 16 8HP 클러치 블록 →      */
-/*   17 vtg_oil_age → 18 vtg_wear → 19 odometer_km → 20 trip_fuel_l              */
+/*   17 vtg_oil_age → 18 vtg_wear → 19 odometer_km → 20 trip_fuel_l → 21 8HP 적응값 */
 /*   bit19 odometer_km (v20 계약): 양수(>0)만 유효, 0·결측은 null                */
 /*   bit20 trip_fuel_l (v24 계약): uvarint ×100(0.01 L), 유효 raw 1..20000       */
 /*   (0.01..200.00 L), raw 0·결측은 null, 범위 밖은 거부                          */
+/*   bit21 8HP 클러치 적응값 (v31 NEXT6 R5 계약): 10 × ZigZag svarint (scale 1)   */
+/*     clutch_a..e_adapt_mbar (-1000..+1000 mbar) → clutch_a..e_adapt_ms (-200..+200 ms) */
+/*     인코더: 10키 중 하나라도 유효하고 범위 밖 키가 없으면 bit21=1(없는 칸 0),   */
+/*     전부 없거나 범위 밖 키가 하나라도 있으면 bit21=0 (clamp 금지)              */
+/*     디코더: bit21=1 이면 10개 ZigZag svarint 읽고 범위 초과 시 거부             */
 /* -------------------------------------------------------------------------- */
-export const F11QR_EXT_RESERVED_MASK = 0xFFE00000; // bits 21..31
+export const F11QR_EXT_RESERVED_MASK = 0xFFC00000; // bits 22..31
 export const F11QR_EXT_DTC_BIT = 15;
 export const F11QR_EXT_CLUTCH_BIT = 16;
 export const F11QR_EXT_ODOMETER_BIT = 19;
 export const F11QR_EXT_TRIP_FUEL_BIT = 20;
+export const F11QR_EXT_ADAPT_BIT = 21;
 export const F11QR_MAX_ODOMETER_KM = 2000000;
 export const F11QR_MAX_TRIP_FUEL_L = 200;
 export const F11QR_TRIP_FUEL_SCALE = 100; // uvarint ×100 → 0.01 L 단위
 export const F11QR_MAX_TRIP_FUEL_RAW = F11QR_MAX_TRIP_FUEL_L * F11QR_TRIP_FUEL_SCALE; // 20000
+export const F11QR_MAX_CLUTCH_ADAPT_MBAR = 1000; // bit21 적응 압력 -1000..+1000 mbar
+export const F11QR_MAX_CLUTCH_ADAPT_MS = 200; // bit21 적응 시간 -200..+200 ms
+export const F11QR_CLUTCH_ADAPT_KINDS = Object.freeze(['mbar', 'ms']);
 export const F11QR_EXT_FIELD_SPECS = Object.freeze([
   { bit: 0, key: 'inj_c1_mg', scale: 100, signed: true, range: [-20, 20] },
   { bit: 1, key: 'inj_c2_mg', scale: 100, signed: true, range: [-20, 20] },
@@ -257,6 +268,18 @@ function emptyR4Ext() {
     egr_pct: null,
     clutch_fill_mbar: null,
     clutch_fast_ms: null,
+    clutch_adapt_mbar: null,
+    clutch_adapt_ms: null,
+    clutch_a_adapt_mbar: null,
+    clutch_b_adapt_mbar: null,
+    clutch_c_adapt_mbar: null,
+    clutch_d_adapt_mbar: null,
+    clutch_e_adapt_mbar: null,
+    clutch_a_adapt_ms: null,
+    clutch_b_adapt_ms: null,
+    clutch_c_adapt_ms: null,
+    clutch_d_adapt_ms: null,
+    clutch_e_adapt_ms: null,
     vtg_oil_age: null,
     vtg_wear: null,
     trip_fuel_l: null
@@ -358,10 +381,54 @@ function encodeClutchBlock(trip) {
   return w.toUint8Array();
 }
 
+/* v31 bit21 — 8HP 클러치 적응값: 10 × ZigZag svarint (scale 1, 정수)              */
+/*   mbar A→E (-1000..+1000) → ms A→E (-200..+200)                               */
+/*   하나라도 유효하고 범위 밖 키가 없으면 블록 반환(없는 칸 0),                   */
+/*   전부 없거나 범위 밖 키가 하나라도 있으면 null → bit21=0 (clamp 금지)          */
+function decodeClutchAdaptBlock(reader) {
+  const mbar = [];
+  const ms = [];
+  for (let i = 0; i < 5; i++) {
+    const v = reader.svarint();
+    assertRange(v, [-F11QR_MAX_CLUTCH_ADAPT_MBAR, F11QR_MAX_CLUTCH_ADAPT_MBAR], `clutch_${CLUTCH_LETTERS[i]}_adapt_mbar`);
+    mbar.push(v);
+  }
+  for (let i = 0; i < 5; i++) {
+    const v = reader.svarint();
+    assertRange(v, [-F11QR_MAX_CLUTCH_ADAPT_MS, F11QR_MAX_CLUTCH_ADAPT_MS], `clutch_${CLUTCH_LETTERS[i]}_adapt_ms`);
+    ms.push(v);
+  }
+  return { mbar, ms };
+}
+
+function encodeClutchAdaptBlock(trip) {
+  const limits = { mbar: F11QR_MAX_CLUTCH_ADAPT_MBAR, ms: F11QR_MAX_CLUTCH_ADAPT_MS };
+  const out = { mbar: [], ms: [] };
+  let any = false;
+  for (const kind of F11QR_CLUTCH_ADAPT_KINDS) {
+    const arr = Array.isArray(trip[`clutch_adapt_${kind}`]) ? trip[`clutch_adapt_${kind}`] : null;
+    for (let i = 0; i < 5; i++) {
+      const key = `clutch_${CLUTCH_LETTERS[i]}_adapt_${kind}`;
+      let raw = trip[key];
+      if ((raw === undefined || raw === null || raw === '') && arr) raw = arr[i];
+      if (raw === undefined || raw === null || raw === '') { out[kind].push(0); continue; }
+      const n = readFiniteNumber(raw, key);
+      if (n < -limits[kind] || n > limits[kind]) return null; // 범위 밖 키 하나라도 → bit21=0 (clamp 금지)
+      any = true;
+      out[kind].push(Math.round(n));
+    }
+  }
+  if (!any) return null;
+  const w = new ByteWriter();
+  for (const v of out.mbar) w.svarint(v);
+  for (const v of out.ms) w.svarint(v);
+  return w.toUint8Array();
+}
+
 function encodeR4Ext(trip) {
   const body = new ByteWriter();
   let bitmap = 0;
-  for (let bit = 0; bit <= F11QR_EXT_TRIP_FUEL_BIT; bit++) {
+  for (let bit = 0; bit <= F11QR_EXT_ADAPT_BIT; bit++) {
     if (bit === F11QR_EXT_DTC_BIT) {
       const dtc = encodeDtcBlock(trip.dtc_codes);
       if (dtc) { bitmap = (bitmap | (1 << bit)) >>> 0; body.raw(dtc); }
@@ -370,6 +437,11 @@ function encodeR4Ext(trip) {
     if (bit === F11QR_EXT_CLUTCH_BIT) {
       const clutch = encodeClutchBlock(trip);
       if (clutch) { bitmap = (bitmap | (1 << bit)) >>> 0; body.raw(clutch); }
+      continue;
+    }
+    if (bit === F11QR_EXT_ADAPT_BIT) {
+      const adapt = encodeClutchAdaptBlock(trip);
+      if (adapt) { bitmap = (bitmap | (1 << bit)) >>> 0; body.raw(adapt); }
       continue;
     }
     const spec = EXT_SPEC_BY_BIT.get(bit);
@@ -1012,10 +1084,10 @@ function decodeTripRecord(reader, version = F11QR_VERSION) {
   if (version === F11QR_VERSION_V2) {
     const extBitmap = reader.u32le();
     if (extBitmap & F11QR_EXT_RESERVED_MASK) {
-      throw qrErr('RESERVED_EXT_BITMAP', `ext_bitmap bit21..31 비-0: 0x${extBitmap.toString(16)}`);
+      throw qrErr('RESERVED_EXT_BITMAP', `ext_bitmap bit22..31 비-0: 0x${extBitmap.toString(16)}`);
     }
     ext = emptyR4Ext();
-    for (let bit = 0; bit <= F11QR_EXT_TRIP_FUEL_BIT; bit++) {
+    for (let bit = 0; bit <= F11QR_EXT_ADAPT_BIT; bit++) {
       if (((extBitmap >>> bit) & 1) === 0) continue;
       if (bit === F11QR_EXT_DTC_BIT) {
         dtcCodes = readDtcBlock(reader);
@@ -1025,6 +1097,16 @@ function decodeTripRecord(reader, version = F11QR_VERSION) {
         const c = readClutchBlock(reader);
         ext.clutch_fill_mbar = c.fill_mbar;
         ext.clutch_fast_ms = c.fast_ms;
+        continue;
+      }
+      if (bit === F11QR_EXT_ADAPT_BIT) {
+        const a = decodeClutchAdaptBlock(reader);
+        ext.clutch_adapt_mbar = a.mbar;
+        ext.clutch_adapt_ms = a.ms;
+        for (let i = 0; i < 5; i++) {
+          ext[`clutch_${CLUTCH_LETTERS[i]}_adapt_mbar`] = a.mbar[i];
+          ext[`clutch_${CLUTCH_LETTERS[i]}_adapt_ms`] = a.ms[i];
+        }
         continue;
       }
       const spec = EXT_SPEC_BY_BIT.get(bit);
@@ -1074,6 +1156,17 @@ export function buildDecodedTrip({ txId, scannedAt, samples, tripKm, tripMin, co
   const avgBattV = hasBattCnt === 1 ? (f.battery_v === null ? null : f.battery_v) : null;
   const boostBar = f.max_boost_bar !== null ? f.max_boost_bar : (f.last_boost_bar !== null ? f.last_boost_bar : null);
   const tripFuelL = ext && ext.trip_fuel_l !== null && ext.trip_fuel_l !== undefined ? ext.trip_fuel_l : null;
+  // v31 bit21 적응값은 73열 시트 계약을 건드리지 않도록 raw_json 안에도 보존한다 (값이 있을 때만)
+  const adaptFlat = {};
+  if (ext) {
+    for (const kind of F11QR_CLUTCH_ADAPT_KINDS) {
+      for (let i = 0; i < 5; i++) {
+        const k = `clutch_${CLUTCH_LETTERS[i]}_adapt_${kind}`;
+        if (ext[k] !== null && ext[k] !== undefined) adaptFlat[k] = ext[k];
+      }
+    }
+  }
+  const hasAdapt = Object.keys(adaptFlat).length > 0;
   const rawJson = JSON.stringify({
     samples,
     trip_km: tripKm,
@@ -1084,7 +1177,8 @@ export function buildDecodedTrip({ txId, scannedAt, samples, tripKm, tripMin, co
     dpf_since_km: f.dpf_dist_since_km,
     dpf_avg_km: f.dpf_avg_regen_km,
     max_egt_c: f.max_egt_c,
-    ...(tripFuelL !== null ? { trip_fuel_l: tripFuelL } : {})
+    ...(tripFuelL !== null ? { trip_fuel_l: tripFuelL } : {}),
+    ...(hasAdapt ? adaptFlat : {})
   });
   const ashTxt = f.dpf_ash_g === null ? '-' : f.dpf_ash_g.toFixed(1);
   const sinceTxt = f.dpf_dist_since_km === null ? '-' : String(f.dpf_dist_since_km);

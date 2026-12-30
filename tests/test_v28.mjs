@@ -118,6 +118,8 @@ function createR4Harness() {
     extractFn(APP_JS, 'fmtTripFuelL_'),
     extractFn(APP_JS, 'scanRawObj_'),
     extractFn(APP_JS, 'r4HasFields_'),
+    extractFn(APP_JS, 'clutchAdaptVal_'),
+    extractFn(APP_JS, 'clutchAdaptText_'),
     extractFn(APP_JS, 'mergeScanRawFallback_'),
     extractFn(APP_JS, 'hasR4Data_'),
     extractFn(APP_JS, 'pickLatestR4Record_'),

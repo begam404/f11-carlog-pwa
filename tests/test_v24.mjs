@@ -123,15 +123,15 @@ test('V24-3. bit 20 디코드 — raw 1→0.01 · 425→4.25 · 20000→200.00 �
   assert.equal(v1trip.raw_json.includes('trip_fuel_l'), false);
 });
 
-test('V24-4. bit 20 거부 — raw 20001(200.01 L) OUT_OF_RANGE · 예약 비트 21 RESERVED_EXT_BITMAP', () => {
+test('V24-4. bit 20 거부 — raw 20001(200.01 L) OUT_OF_RANGE · 예약 비트 22..31 RESERVED_EXT_BITMAP (v31: bit21 사용)', () => {
   throwsCode(() => decRaw(recBase(1 << 20, [...q.encodeUvarint(20001)])), 'OUT_OF_RANGE');
-  throwsCode(() => decRaw(recBase(1 << 21, [0])), 'RESERVED_EXT_BITMAP');
   throwsCode(() => decRaw(recBase(1 << 22)), 'RESERVED_EXT_BITMAP');
   throwsCode(() => decRaw(recBase(1 << 31)), 'RESERVED_EXT_BITMAP');
-  // 예약 마스크 계약: 0xFFE00000 (bits 21..31), bit 20 은 사용 비트
-  assert.equal(q.F11QR_EXT_RESERVED_MASK, 0xFFE00000);
+  // 예약 마스크 계약(v31 NEXT6 R5): 0xFFC00000 (bits 22..31), bit 20·21 은 사용 비트
+  assert.equal(q.F11QR_EXT_RESERVED_MASK, 0xFFC00000);
   assert.equal(q.F11QR_EXT_RESERVED_MASK & (1 << 20), 0);
-  assert.equal(q.F11QR_EXT_RESERVED_MASK & (1 << 21), 1 << 21);
+  assert.equal(q.F11QR_EXT_RESERVED_MASK & (1 << 21), 0);
+  assert.equal(q.F11QR_EXT_RESERVED_MASK & (1 << 22), 1 << 22);
   assert.equal(q.F11QR_EXT_TRIP_FUEL_BIT, 20);
   assert.equal(q.F11QR_MAX_TRIP_FUEL_L, 200);
 });
