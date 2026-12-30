@@ -6,7 +6,11 @@
  * - v19: 마지막으로 정상 재생된 `deviceId` 를 localStorage(`f11_qr_camera_device_id`)에 저장해 start() 때 가장 먼저 시도하고,
  *   실패(0×0·검은 화면)하면 enumerateDevices() 의 뒤쪽 카메라(후면 후보 우선 → 나머지 videoinput)를 deviceId 로 차례로 시도한다.
  *   삼성 깨진 렌즈처럼 videoWidth>0 이어도 완전히 검은 프레임(maxLuma<8 && avgLuma<3, ~350ms 간격 2회 연속)은
- *   죽은 렌즈로 보고 다음 렌즈로 자동 전환한다. 수동 전환(`switchCamera()`/`selectCamera()`)도 같은 저장소를 갱신한다.
+ *   죽은 렌즈로 보고 다음 렌즈로 자동 전환한다.
+ * - v27: 사용자가 드롭다운·[렌즈 전환]으로 직접 고른 렌즈(`selectCamera()`/`start({ pinDeviceId })`)는
+ *   그 렌즈만 시도하고 검은 화면·무프레임·트랙 종료 시에도 다른 렌즈로 자동 점프하지 않는다(사유를 오류로 던짐).
+ *   pin 없는 자동 시작만 저장 deviceId → 제네릭 제약 → 후면→전면 후보를 순회하며, 죽은 렌즈의 저장값은 지운다.
+ *   트랙 `ended` 는 우리가 스스로 정리할 때(_unbindStream/stop)와 하드웨어 종료를 구분한다.
  * - BarcodeDetector 는 런타임에 `qr_code` 지원을 확인한 뒤에만 우선 사용, 미지원/예외 시 `js/vendor/jsqr.js`(Apache-2.0) 폴백.
  * - V14-M(73×73) 최적화: 중앙 정사각형 크롭 + 최대 1024px 스케일링, canvas getContext('2d', { willReadFrequently: true }),
  *   jsQR(..., { inversionAttempts: 'attemptBoth' }).
@@ -360,10 +364,13 @@ export class QrCameraScanner {
     this.cameras = [];              // [{ deviceId, label, shortLabel, rear }] — 후면 후보 우선 정렬
     this.activeDeviceId = '';       // 지금 실제로 재생 중인 카메라 deviceId
     this.activeCameraLabel = '';
-    this._forcedDeviceId = null;    // selectCamera() 로 지정한 다음 start() 우선 deviceId
+    this.pinnedDeviceId = '';       // v27: 수동 선택으로 고정한 렌즈 deviceId (자동 우회 금지)
     this._triedDeviceIds = new Set();
     this._enumerated = false;
     this._lumaCanvas = null;
+    this._attemptInProgress = false; // start() 시도 루프 안인지 (트랙 ended 를 다음 후보 판단에 넘김)
+    this._attemptEndedError = null;
+    this._trackEndedHandlers = [];   // [{ track, handler }] — 우리가 정리할 때 ended 오탐 방지
 
     this.stream = null;
     this._playError = null;
@@ -388,7 +395,7 @@ export class QrCameraScanner {
 
   get isRunning() { return this.running; }
 
-  async start() {
+  async start({ pinDeviceId = null } = {}) {
     if (this.running) return;
     if (!QrCameraScanner.isSupported()) {
       const err = new Error('이 브라우저에서는 카메라(getUserMedia)를 사용할 수 없습니다. HTTPS 환경인지 확인하세요.');
@@ -400,6 +407,7 @@ export class QrCameraScanner {
       err.code = 'NO_VIDEO';
       throw err;
     }
+    this._detachTrackEndedHandlers_();
     this.running = true;
     this._playError = null;
     this._stalledSince = 0;
@@ -409,18 +417,22 @@ export class QrCameraScanner {
     this.activeCameraLabel = '';
     this._triedDeviceIds = new Set();
     this._enumerated = false;
+    this._attemptInProgress = false;
+    this._attemptEndedError = null;
 
-    // v19: 강제 전환(selectCamera) → 저장된 마지막 성공 deviceId → v17 제네릭 제약 → 나머지 렌즈 deviceId
-    const forced = this._forcedDeviceId;
-    this._forcedDeviceId = null;
+    // v27: 수동 선택 렌즈(pinDeviceId / selectCamera)는 그 렌즈만 시도한다 (자동 우회 금지)
+    //      pin 없는 최초 자동 시작만 저장 렌즈 → 제네릭 제약 → 후면→전면 후보를 순회한다.
+    const pinId = String(pinDeviceId || '').trim();
+    const pinned = Boolean(pinId);
+    this.pinnedDeviceId = pinned ? pinId : '';
     const queue = [];
     const genericAttempts = this.constraints.map((c) => ({ kind: 'generic', constraints: c }));
-    if (forced) {
-      this._triedDeviceIds.add(forced);
-      await this._enqueueDeviceAttempts_(queue);
+    if (pinned) {
+      this._triedDeviceIds.add(pinId);
+      await this._enumerateCameras_();
       if (!this.running) return;
-      queue.unshift(this._deviceAttempt_(forced));
-      queue.push(...genericAttempts);
+      const cam = (this.cameras || []).find((c) => c.deviceId === pinId) || null;
+      queue.push(this._deviceAttempt_(pinId, cam ? cam.label : '', cam ? cam.shortLabel : ''));
     } else {
       const savedId = this._readSavedCameraId_();
       if (savedId) queue.push(this._deviceAttempt_(savedId, this._readSavedCameraLabel_()));
@@ -429,6 +441,7 @@ export class QrCameraScanner {
 
     let attemptNo = 0;
     let lastDiagnostic = null;
+    let lastFailedMeta = null;
     let attached = false;
     const markTried = (deviceId) => {
       if (!deviceId) return;
@@ -436,6 +449,27 @@ export class QrCameraScanner {
       for (let i = queue.length - 1; i >= 0; i--) {
         if (queue[i].kind === 'device' && queue[i].deviceId === deviceId) queue.splice(i, 1);
       }
+    };
+    const metaFor = (deviceId, attempt) => {
+      const cams = this.cameras || [];
+      const cam = cams.find((c) => c.deviceId === deviceId) || null;
+      const index = cams.findIndex((c) => c.deviceId === deviceId);
+      const label = (cam && cam.label) || (attempt && attempt.label) || '';
+      const shortLabel = (cam && cam.shortLabel) || (attempt && attempt.shortLabel) ||
+        shortCameraLabel(label, index >= 0 ? index : 0);
+      return { deviceId: deviceId || '', lensLabel: label, lensShortLabel: shortLabel };
+    };
+    const lensError = (baseErr, { code = '', deviceId = '', attempt = null, diagnostic = undefined } = {}) => {
+      const meta = metaFor(deviceId, attempt);
+      const err = baseErr instanceof Error ? baseErr : new Error(String(baseErr || '카메라 오류'));
+      if (code && !err.code) err.code = code;
+      if (!err.code) err.code = 'GUM_ERROR';
+      if (meta.deviceId) err.deviceId = meta.deviceId;
+      if (meta.lensLabel) err.lensLabel = meta.lensLabel;
+      if (meta.lensShortLabel) err.lensShortLabel = meta.lensShortLabel;
+      if (diagnostic !== undefined) err.diagnostic = diagnostic;
+      err.pinned = true;
+      return err;
     };
 
     try {
@@ -446,6 +480,7 @@ export class QrCameraScanner {
         if (attempt.kind === 'device') this._triedDeviceIds.add(attempt.deviceId);
         this._emitStatus({
           phase: 'requesting', attempt: attemptNo, attempts: attemptNo + queue.length,
+          pinned,
           ...(attempt.deviceId ? { deviceId: attempt.deviceId } : {})
         });
 
@@ -454,6 +489,8 @@ export class QrCameraScanner {
           stream = await navigator.mediaDevices.getUserMedia(attempt.constraints);
         } catch (err) {
           if (!this.running) return;
+          if (attempt.kind === 'device' && canRetryGetUserMedia_(err)) this._clearSavedCameraIf_(attempt.deviceId);
+          if (pinned) throw lensError(err, { code: 'GUM_ERROR', deviceId: attempt.deviceId, attempt });
           if (canRetryGetUserMedia_(err)) {
             // 첫 실패라면 권한이 아직 없을 수 있다 — 열면 deviceId 후보가 채워지고, 아니면 빈 목록으로 남는다
             if (!this._enumerated) await this._enqueueDeviceAttempts_(queue);
@@ -476,51 +513,113 @@ export class QrCameraScanner {
           return;
         }
 
-        // 권한이 허용된 직후: 카메라 목록을 확보해 deviceId 후보를 남은 제네릭 제약보다 먼저 시도한다.
+        // 권한이 허용된 직후: 카메라 목록을 확보한다. 자동 시작은 남은 후보를 제네릭 제약보다 먼저 큐에 넣고,
+        // 수동 고정(pinned)은 그 렌즈만 시도하므로 다른 렌즈를 큐에 넣지 않는다.
         if (!this._enumerated) {
-          await this._enqueueDeviceAttempts_(queue);
-          if (!this.running) { stopStreamTracks(stream); return; }
+          if (pinned) {
+            await this._enumerateCameras_();
+            if (!this.running) { stopStreamTracks(stream); return; }
+          } else {
+            await this._enqueueDeviceAttempts_(queue);
+            if (!this.running) { stopStreamTracks(stream); return; }
+          }
         }
         const actualDeviceId = readStreamDeviceId_(stream) || attempt.deviceId || '';
         if (attempt.kind === 'device' && actualDeviceId) markTried(actualDeviceId);
 
         // srcObject 대입 *전에* muted/defaultMuted/playsinline/autoplay 를 모두 세팅한다.
         // (Android Chrome WebAPK 는 순서가 어긋나면 검은 화면으로 멈춘다)
+        this._attemptEndedError = null;
+        this._attemptInProgress = true;
         this._bindStream(stream);
         // srcObject 직후 즉시 play() — waitForVideoReady 가 첫 줄에서 바로 호출한다.
         const diag = await waitForVideoReady(this.video, { timeoutMs: this.readyTimeoutMs });
         if (!this.running) { this.stop(); return; }
         this._playError = diag.playError || null;
-        if (diag.ok) {
+
+        const endedEarly = this._attemptEndedError;
+        if (!endedEarly && diag.ok) {
           // v19: 프레임 크기가 있어도 완전히 검은 렌즈(삼성 깨진 광각 등)는 죽은 렌즈로 본다
           const black = await this._isVideoBlack_(this.video);
           if (!this.running) { this.stop(); return; }
-          if (!black) {
+          const endedAfterBlack = this._attemptEndedError;
+          if (!endedAfterBlack && !black) {
+            this._attemptInProgress = false;
             this._activateCamera_(stream, attempt);
             attached = true;
             break;
           }
+          if (endedAfterBlack || this._attemptEndedError) {
+            this._attemptInProgress = false;
+            const endedErr = this._attemptEndedError;
+            const meta = metaFor(actualDeviceId, attempt);
+            if (actualDeviceId) this._clearSavedCameraIf_(actualDeviceId);
+            lastDiagnostic = { ...describeVideoState(this.video, this._playError), blackFrame: false };
+            this._unbindStream();
+            if (pinned) throw lensError(endedErr, { code: 'TRACK_ENDED', deviceId: actualDeviceId, attempt });
+            lastFailedMeta = meta;
+            this._emitStatus({
+              phase: 'retrying', attempt: attemptNo, attempts: attemptNo + queue.length,
+              diagnostic: lastDiagnostic, reason: 'track-ended',
+              ...(meta.deviceId ? { deviceId: meta.deviceId, lensLabel: meta.lensLabel, lensShortLabel: meta.lensShortLabel } : {})
+            });
+            continue;
+          }
+          // black === true
+          this._attemptInProgress = false;
           markTried(actualDeviceId);
+          const meta = metaFor(actualDeviceId, attempt);
           lastDiagnostic = { ...describeVideoState(this.video, this._playError), blackFrame: true };
+          lastFailedMeta = meta;
+          if (actualDeviceId) this._clearSavedCameraIf_(actualDeviceId);
+          this._unbindStream();
+          if (pinned) {
+            throw lensError(
+              Object.assign(new Error('선택한 렌즈가 검은 화면만 보냅니다.'), { code: 'LENS_BLACK_FRAME' }),
+              { code: 'LENS_BLACK_FRAME', deviceId: actualDeviceId, attempt, diagnostic: lastDiagnostic }
+            );
+          }
           this._emitStatus({
             phase: 'retrying', attempt: attemptNo, attempts: attemptNo + queue.length,
             diagnostic: lastDiagnostic, reason: 'black-frame',
-            ...(actualDeviceId ? { deviceId: actualDeviceId } : {})
+            ...(meta.deviceId ? { deviceId: meta.deviceId, lensLabel: meta.lensLabel, lensShortLabel: meta.lensShortLabel } : {})
           });
-          this._unbindStream();
           continue;
         }
 
-        // 스트림은 열렸는데 프레임이 0×0/일시정지면 이 스트림을 정리하고 다음 후보(단순 제약·다른 렌즈)로
+        // 트랙이 스스로 종료됐거나(endedEarly) 스트림은 열렸는데 프레임이 0×0/일시정지면 정리하고
+        // 자동 시작은 다음 후보(단순 제약·다른 렌즈)로, 수동 고정은 그 자리에서 오류로 알린다.
+        this._attemptInProgress = false;
         markTried(actualDeviceId);
+        const meta = metaFor(actualDeviceId, attempt);
+        lastFailedMeta = meta;
+        if (actualDeviceId) this._clearSavedCameraIf_(actualDeviceId);
+        if (endedEarly) {
+          lastDiagnostic = { ...describeVideoState(this.video, this._playError), blackFrame: false };
+          this._unbindStream();
+          if (pinned) throw lensError(endedEarly, { code: 'TRACK_ENDED', deviceId: actualDeviceId, attempt });
+          this._emitStatus({
+            phase: 'retrying', attempt: attemptNo, attempts: attemptNo + queue.length,
+            diagnostic: lastDiagnostic, reason: 'track-ended',
+            ...(meta.deviceId ? { deviceId: meta.deviceId, lensLabel: meta.lensLabel, lensShortLabel: meta.lensShortLabel } : {})
+          });
+          continue;
+        }
         lastDiagnostic = diag;
+        this._unbindStream();
+        if (pinned) {
+          throw lensError(
+            new Error(`카메라 영상이 들어오지 않습니다 (${formatVideoDiagnostic(diag)})`),
+            { code: 'VIDEO_NO_FRAMES', deviceId: actualDeviceId, attempt, diagnostic: diag }
+          );
+        }
         this._emitStatus({
           phase: 'retrying', attempt: attemptNo, attempts: attemptNo + queue.length,
           diagnostic: diag, reason: 'no-frames',
-          ...(actualDeviceId ? { deviceId: actualDeviceId } : {})
+          ...(meta.deviceId ? { deviceId: meta.deviceId, lensLabel: meta.lensLabel, lensShortLabel: meta.lensShortLabel } : {})
         });
-        this._unbindStream();
       }
+      this._attemptInProgress = false;
       if (!this.running) { this.stop(); return; }
       if (!attached) {
         const diag = lastDiagnostic || describeVideoState(this.video, this._playError);
@@ -528,6 +627,11 @@ export class QrCameraScanner {
           new Error(`카메라 영상이 들어오지 않습니다 (${formatVideoDiagnostic(diag)})${diag && diag.blackFrame ? ' · 검은 화면' : ''}`),
           { code: 'VIDEO_NO_FRAMES', diagnostic: diag }
         );
+        if (lastFailedMeta) {
+          if (lastFailedMeta.deviceId) err.deviceId = lastFailedMeta.deviceId;
+          if (lastFailedMeta.lensLabel) err.lensLabel = lastFailedMeta.lensLabel;
+          if (lastFailedMeta.lensShortLabel) err.lensShortLabel = lastFailedMeta.lensShortLabel;
+        }
         this._emitStatus({ phase: 'failed', diagnostic: diag });
         this.stop();
         throw err;
@@ -542,6 +646,8 @@ export class QrCameraScanner {
       this._emitStatus({ phase: 'playing', ...this.getCameraStatus() });
       this._schedule();
     } catch (err) {
+      this._attemptInProgress = false;
+      this._detachTrackEndedHandlers_();
       this.stop();
       throw err;
     }
@@ -563,6 +669,17 @@ export class QrCameraScanner {
       if (this.storage && deviceId) this.storage.setItem(this.deviceIdKey, String(deviceId));
       if (this.storage && label) this.storage.setItem(this.labelKey, String(label));
     } catch { /* 저장소 불가(사생활 보호 모드 등)는 무시 */ }
+  }
+
+  /** v27: 죽은 렌즈(검은 화면·무프레임·트랙 종료·시작 실패)의 저장값을 지운다. */
+  _clearSavedCamera_() {
+    try { if (this.storage && typeof this.storage.removeItem === 'function') this.storage.removeItem(this.deviceIdKey); } catch { /* noop */ }
+    try { if (this.storage && typeof this.storage.removeItem === 'function') this.storage.removeItem(this.labelKey); } catch { /* noop */ }
+  }
+
+  _clearSavedCameraIf_(deviceId) {
+    if (!deviceId) return;
+    if (this._readSavedCameraId_() === String(deviceId)) this._clearSavedCamera_();
   }
 
   _deviceAttempt_(deviceId, label = '', shortLabel = '') {
@@ -604,7 +721,7 @@ export class QrCameraScanner {
     return this.getCameras();
   }
 
-  /** 다음 videoinput 카메라로 순환 전환한다(스캐너 재시작 + 성공한 렌즈를 localStorage 에 저장). */
+  /** 다음 videoinput 카메라로 순환 전환한다(수동 선택 — 그 렌즈만 시도, 실패 시 자동 우회 없음, 성공 시 localStorage 저장). */
   async switchCamera() {
     const before = this.activeDeviceId;
     const cams = (this.cameras && this.cameras.length) ? this.cameras : await this._enumerateCameras_();
@@ -614,12 +731,15 @@ export class QrCameraScanner {
     return this.selectCamera(next.deviceId);
   }
 
-  /** 지정한 deviceId 렌즈로 스캐너를 다시 시작한다. 실패(검은 화면·0×0)하면 다음 렌즈로 자동 우회한다. */
+  /**
+   * v27: 지정한 deviceId 렌즈(수동 선택)로 스캐너를 다시 시작한다.
+   * 그 렌즈만 시도하고, 검은 화면·무프레임·트랙 종료·getUserMedia 실패 시 다른 렌즈로 자동 우회하지 않고
+   * 렌즈 라벨·code/name/message·diagnostic 이 담긴 오류를 던진다.
+   */
   async selectCamera(deviceId) {
     if (!deviceId) return null;
     this.stop();
-    this._forcedDeviceId = deviceId;
-    await this.start();
+    await this.start({ pinDeviceId: String(deviceId) });
     return this.getCameraStatus();
   }
 
@@ -694,20 +814,63 @@ export class QrCameraScanner {
     this.stream = stream;
     prepareVideoElement(this.video);
     this.video.srcObject = stream;
-    for (const track of stream.getTracks()) {
-      track.addEventListener?.('ended', () => {
-        if (this.stream === stream && this.running) {
-          this.stop();
-          this._emitError(Object.assign(new Error('카메라 스트림이 종료되었습니다.'), { code: 'TRACK_ENDED' }));
-        }
-      });
+    this._attachTrackEndedHandlers_(stream);
+  }
+
+  /** v27: 트랙 ended 리스너를 붙인다. 우리가 stop()/언바인드할 때는 반드시 먼저 떼어낸다. */
+  _attachTrackEndedHandlers_(stream) {
+    this._detachTrackEndedHandlers_();
+    let tracks = [];
+    try { tracks = stream && typeof stream.getTracks === 'function' ? stream.getTracks() : []; } catch { tracks = []; }
+    for (const track of Array.isArray(tracks) ? tracks : []) {
+      const handler = () => this._handleTrackEnded_(stream, track);
+      try { track?.addEventListener?.('ended', handler); } catch { /* noop */ }
+      this._trackEndedHandlers.push({ track, handler });
     }
   }
 
-  /** 실패한 시도의 스트림을 정리한다 (다음 제약으로 폴백하기 전). */
+  _detachTrackEndedHandlers_() {
+    const list = this._trackEndedHandlers || [];
+    for (const entry of list) {
+      try { entry.track?.removeEventListener?.('ended', entry.handler); } catch { /* noop */ }
+    }
+    this._trackEndedHandlers = [];
+  }
+
+  /**
+   * v27: 카메라 트랙이 스스로 종료(하드웨어·OS 회수 등)됐을 때.
+   * start() 시도 루프 안이면 기록만 해 두고 루프가 수동 고정=오류 / 자동=다음 후보로 판단한다.
+   * 재생 중이면 죽은 렌즈의 저장값을 지우고 스캔을 멈춘 뒤 onError(TRACK_ENDED)로 알린다.
+   */
+  _handleTrackEnded_(stream, track) {
+    if (this.stream !== stream || !this.running) return;
+    const status = this.getCameraStatus();
+    const deviceId = status.deviceId || readStreamDeviceId_(stream) || '';
+    const cam = (this.cameras || []).find((c) => c.deviceId === deviceId) || null;
+    const label = status.label || (cam && cam.label) || '';
+    const shortLabel = status.shortLabel || (cam && cam.shortLabel) || shortCameraLabel(label, 0);
+    const err = Object.assign(new Error('카메라 스트림이 종료되었습니다.'), {
+      code: 'TRACK_ENDED',
+      deviceId,
+      lensLabel: label,
+      lensShortLabel: shortLabel,
+      pinned: Boolean(this.pinnedDeviceId)
+    });
+    if (this._attemptInProgress) {
+      this._attemptEndedError = err;
+      return;
+    }
+    this._clearSavedCameraIf_(deviceId);
+    this.stop();
+    this._emitError(err);
+  }
+
+  /** 실패한 시도의 스트림을 정리한다 (다음 제약으로 폴백하기 전). 우리가 멈추는 것은 ended 오류로 보지 않는다. */
   _unbindStream() {
     const stream = this.stream;
-    if (stream) { stopStreamTracks(stream); this.stream = null; }
+    this._detachTrackEndedHandlers_();
+    this.stream = null;
+    if (stream) stopStreamTracks(stream);
     if (this.video) {
       try { this.video.pause?.(); } catch { /* noop */ }
       try { this.video.srcObject = null; } catch { /* noop */ }
@@ -841,7 +1004,11 @@ export class QrCameraScanner {
 
   /** 카메라·타이머·오프스크린 canvas 를 모두 정리한다. 여러 번 호출해도 안전. */
   stop() {
+    this._detachTrackEndedHandlers_();
     this.running = false;
+    this.pinnedDeviceId = '';
+    this._attemptInProgress = false;
+    this._attemptEndedError = null;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;

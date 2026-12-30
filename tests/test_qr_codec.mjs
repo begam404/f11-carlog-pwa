@@ -1903,7 +1903,7 @@ test('M5. v19 switchCamera() — 다음 videoinput 으로 순환 전환하고 �
   });
 });
 
-test('M6. v19 switchCamera() 가 깨진 렌즈(검은 화면)로 넘어가면 다음 렌즈로 자동 우회하고 실제 동작 렌즈를 저장', async () => {
+test('M6. v27 switchCamera() 로 깨진 렌즈(검은 화면)를 직접 고르면 자동 우회 없이 LENS_BLACK_FRAME 오류(렌즈 정보 포함)', async () => {
   const storage = makeFakeStorage({ [QR_CAMERA_STORAGE_KEY]: 'cam-front' });
   const h = makeLensHarness({
     cameraFor: (c) => ({ deviceId: exactDeviceIdOf_(c) || 'cam-wide' }),
@@ -1919,12 +1919,21 @@ test('M6. v19 switchCamera() 가 깨진 렌즈(검은 화면)로 넘어가면 �
     await scanner.start();
     try {
       assert.equal(scanner.activeDeviceId, 'cam-front');
-      // cam-front(마지막) 다음은 cam-ultra(검은 렌즈) → 자동 우회 cam-wide
-      const info = await scanner.switchCamera();
-      assert.equal(info.deviceId, 'cam-wide');
-      assert.equal(storage.getItem(QR_CAMERA_STORAGE_KEY), 'cam-wide');
-      assert.deepEqual(h.calls.map(exactDeviceIdOf_).slice(-2), ['cam-ultra', 'cam-wide']);
-      assert.ok(h.statuses.some((s) => s.phase === 'retrying' && s.reason === 'black-frame' && s.deviceId === 'cam-ultra'));
+      const before = h.calls.length;
+      // cam-front(마지막) 다음은 cam-ultra(검은 렌즈) — 수동 선택이므로 cam-wide 로 자동 점프하지 않는다
+      await assert.rejects(() => scanner.switchCamera(), (err) => {
+        assert.equal(err.code, 'LENS_BLACK_FRAME');
+        assert.equal(err.deviceId, 'cam-ultra');
+        assert.equal(err.lensShortLabel, '후면 0');
+        assert.equal(err.pinned, true);
+        assert.equal(err.diagnostic.blackFrame, true);
+        return true;
+      });
+      assert.deepEqual(h.calls.map(exactDeviceIdOf_).slice(before), ['cam-ultra'], '고른 렌즈만 시도 — 자동 점프 0회');
+      assert.equal(scanner.isRunning, false);
+      assert.equal(storage.getItem(QR_CAMERA_STORAGE_KEY), 'cam-front', '다른 렌즈의 저장값은 유지');
+      assert.equal(h.statuses.some((s) => s.phase === 'retrying' && s.reason === 'black-frame'), false, '검은 화면 자동 전환 상태 없음');
+      assert.ok(h.statuses.some((s) => s.phase === 'requesting' && s.pinned === true), '수동 고정 시도 표시');
     } finally { scanner.stop(); }
   });
 });
