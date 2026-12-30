@@ -484,17 +484,22 @@ test('V31-10. R4 스냅샷 — 28열 raw_json 행 경로에서도 표시 · 값 
 /* -------------------------------------------------------------------------- */
 /* 9. 버전 범프 v31 · CSS                                                       */
 /* -------------------------------------------------------------------------- */
-test('V31-11. v31 버전 범프 일관성 — sw.js f11-carlog-v31 · index.html ?v=31 4곳 · APP_VERSION v31 · package.json 31.0.0 · README · test_v31 등록', () => {
-  assert.ok(SW_JS.includes("const CACHE_NAME = 'f11-carlog-v31';"));
-  assert.ok(!SW_JS.includes('f11-carlog-v30'));
-  assert.equal((INDEX_HTML.match(/\?v=31/g) || []).length, 4, 'index.html ?v=31 은 4곳');
-  assert.ok(!INDEX_HTML.includes('?v=30'));
-  assert.ok(APP_JS.includes("const APP_VERSION = 'v31';"));
-  assert.ok(APP_JS.includes('./sw.js?v=31'));
-  assert.ok(!APP_JS.includes('./sw.js?v=30'));
-  assert.equal(PKG.version, '31.0.0');
+test('V31-11. v31 버전 범프 일관성 — sw.js · index.html · APP_VERSION · package.json · README (v31 이상, 파일 간 버전 동일) · bit21 계약 유지', () => {
+  // v32+: 릴리스마다 버전이 올라가므로 v31 이상인지 + 파일 간 버전이 모두 같은지만 확인한다(현재 버전 고정은 최신 릴리스 테스트가 한다)
+  const cache = SW_JS.match(/const CACHE_NAME = 'f11-carlog-v(\d+)';/);
+  assert.ok(cache, 'sw.js CACHE_NAME 형식');
+  const ver = Number(cache[1]);
+  assert.ok(ver >= 31, `버전이 v31 이상이어야 한다: v${ver}`);
+  assert.ok(!SW_JS.includes(`f11-carlog-v${ver - 1}`));
+  assert.equal((INDEX_HTML.match(new RegExp(`\\?v=${ver}`, 'g')) || []).length, 4, `index.html ?v=${ver} 는 4곳`);
+  assert.ok(!INDEX_HTML.includes(`?v=${ver - 1}`));
+  assert.ok(APP_JS.includes(`const APP_VERSION = 'v${ver}';`));
+  assert.ok(APP_JS.includes(`./sw.js?v=${ver}`));
+  assert.ok(!APP_JS.includes(`./sw.js?v=${ver - 1}`));
+  assert.equal(PKG.version, `${ver}.0.0`);
   assert.ok(PKG.scripts.test.includes('tests/test_v31.mjs'));
   assert.ok(README.includes('**v31**'));
+  assert.ok(README.includes(`**v${ver}**`));
   assert.ok(README.includes('0xFFC00000'));
   assert.ok(CSS.includes('.clutch-adapt-table'));
 });

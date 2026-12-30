@@ -136,7 +136,9 @@ test('B2. 트립별 구간연비·OBD 데이터 분석 카드 — 설명 문구(
   assert.ok(!tripFn.includes('skippedParts'), '건너뜀 서브통계 제거');
   const sumFn = extractFn(APP_JS, 'tripMpgSummaryHtml_');
   assert.ok(sumFn.includes('최근 구간</div>'), 'v30: 좌우 2칸 카드 복원 (좌: 최근 구간)');
-  assert.ok(sumFn.includes('가중 평균 (Σkm / ΣL)'), 'v30: 우: 가중 평균 카드');
+  assert.ok(sumFn.includes('<div class="m-label">평균</div>'), 'v32b: 우: 평균 카드');
+  assert.ok(!sumFn.includes('가중 평균'), 'v32b: 가중 평균 문구 제거');
+  assert.ok(!sumFn.includes('Σkm'), 'v32: 평균 수식 제거');
   assert.ok(sumFn.includes('trip-mpg-summary'), '원래 2칸 요약 클래스');
   assert.ok(!sumFn.includes('single'), 'v29 단일 칸 클래스 없음');
 });
@@ -582,6 +584,7 @@ function createTripHarness() {
     'const TRIP_MPG_COLLAPSED_COUNT = 1;',
     extractFn(APP_JS, 'esc'),
     extractFn(APP_JS, 'shortKst_'),
+    extractFn(APP_JS, 'tripMpgDate_'),
     extractFn(APP_JS, 'fmtTripQty_'),
     extractFn(APP_JS, 'fmtTripMpg_'),
     extractFn(APP_JS, 'fmtTripFuelL_'),
@@ -600,7 +603,7 @@ function createTripHarness() {
   return { api: sandbox.__api, els, modal, state: sandbox.state };
 }
 
-test('F1. 트립별 구간연비 접힘 — 요약은 최근 구간 가중평균값만 · 최근 1건만 표시 · `더 보기 (전체 12건)` (설명/서브통계 없음)', () => {
+test('F1. 트립별 구간연비 접힘 — 요약은 최근 구간 · 가중 평균 카드 2칸 · 중복 행 0 · `더 보기` (설명/서브통계 없음)', () => {
   const h = createTripHarness();
   h.state.obdScans = preciseScans(12);
   const res = computeTripFuelEfficiency(h.state.obdScans);
@@ -608,18 +611,21 @@ test('F1. 트립별 구간연비 접힘 — 요약은 최근 구간 가중평균
   h.api.renderTripMpgCard_();
   const html = h.els.tripMpgBody.innerHTML;
   assert.equal(h.els.tripMpgMeta.textContent, '12구간');
-  // v30: 요약 셀 2개 = 좌우 큰 카드(최근 구간 · 가중 평균)
+  // v30: 요약 셀 2개 = 좌우 큰 카드(최근 구간 · 가중 평균) · v32: 수식 삭제
   assert.equal((html.match(/class="metric-cell"/g) || []).length, 2);
   assert.ok(html.includes('<div class="m-label">최근 구간</div>'));
-  assert.ok(html.includes('<div class="m-label">가중 평균 (Σkm / ΣL)</div>'));
+  assert.ok(html.includes('<div class="m-label">평균</div>'));
+  assert.ok(!html.includes('가중 평균'), 'v32b: 가중 평균 문구 제거');
+  assert.ok(!html.includes('Σkm'), 'v32: 평균 수식 제거');
   assert.ok(html.includes(`${res.weightedAvgKmPerL.toFixed(1)}<span class="trip-mpg-unit"> km/L</span>`));
   assert.ok(html.includes('trip-mpg-summary') && !html.includes('trip-mpg-summary single'));
   assert.ok(!html.includes('field-hint'));
   assert.ok(!html.includes('trip-mpg-caption'));
   assert.ok(!html.includes('누적 중'));
-  // 최근 1건만
-  assert.equal((html.match(/class="trip-mpg-row"/g) || []).length, 1);
-  // 최신 구간이 맨 위 (segments 마지막)
+  // v32: 접힘에서는 좌측 카드와 중복되는 최근 1건 행을 그리지 않는다
+  assert.equal((html.match(/class="trip-mpg-row"/g) || []).length, 0, 'v32: 접힘 중복 행 0');
+  assert.ok(!html.includes('id="tripMpgList"'), 'v32: 접힘 목록 없음');
+  // 최신 구간이 좌측 카드에 표시
   const latest = res.segments[res.segments.length - 1];
   assert.ok(html.includes(`${latest.kmPerL.toFixed(1)}<span class="trip-mpg-unit"> km/L</span>`));
   assert.ok(html.includes('<span>더 보기</span>'));
@@ -627,9 +633,8 @@ test('F1. 트립별 구간연비 접힘 — 요약은 최근 구간 가중평균
   assert.ok(html.includes('aria-expanded="false"'));
   assert.ok(!html.includes('tripMpgAllMore'), '접힘에는 전체 보기 버튼 없음');
   assert.ok(!EMOJI_RE.test(html));
-  // 순서: 요약 2칸 카드 → 최근 1건 → 더 보기
-  assert.ok(html.indexOf('trip-mpg-summary') < html.indexOf('class="trip-mpg-row"'));
-  assert.ok(html.indexOf('class="trip-mpg-row"') < html.indexOf('tripMpgToggle'));
+  // 순서: 요약 2칸 카드 → 더 보기 (v32: 중복 행 없음)
+  assert.ok(html.indexOf('trip-mpg-summary') < html.indexOf('tripMpgToggle'));
 });
 
 test('F2. 트립별 구간연비 펼침 — 최근 10구간 + 맨 아래 `전체 보기` + `접기`', () => {
@@ -656,7 +661,9 @@ test('F3. 트립별 구간연비 전체 보기 모달 — 전체 12구간 목록
   assert.equal(h.modal.title, '트립별 구간연비 전체 (12구간)');
   assert.equal((h.modal.html.match(/class="trip-mpg-row"/g) || []).length, 12);
   assert.ok(h.modal.html.includes('<div class="m-label">최근 구간</div>'));
-  assert.ok(h.modal.html.includes('가중 평균 (Σkm / ΣL)'));
+  assert.ok(h.modal.html.includes('<div class="m-label">평균</div>'));
+  assert.ok(!h.modal.html.includes('가중 평균'), 'v32b: 가중 평균 문구 제거');
+  assert.ok(!h.modal.html.includes('Σkm'), 'v32: 전체 보기 모달 수식 제거');
   assert.ok(!EMOJI_RE.test(h.modal.html));
 });
 
