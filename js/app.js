@@ -74,7 +74,7 @@ import { QrTripCollector, createQrScanner, decodeQrFromImageFile, formatVideoDia
 
 const $ = (id) => document.getElementById(id);
 /** 화면에 표시하는 앱 버전 (sw.js CACHE_NAME·index.html ?v= 와 같이 올린다) */
-const APP_VERSION = 'v26';
+const APP_VERSION = 'v27';
 
 const state = {
   settings: {
@@ -2912,18 +2912,39 @@ async function retryQrPendingTrips_() {
     : `재전송 완료 (UPLOADED ${res.uploaded} · DUPLICATE ${res.deduped})`);
 }
 
+/** v27: 카메라 오류 배너용 상세 한 줄 — 시도한 렌즈 라벨 + code · name · message (짧게). */
+function qrCamErrorDetail_(err, { skipMessage = false } = {}) {
+  const e = err || {};
+  const bits = [];
+  const lens = String(e.lensShortLabel || e.lensLabel || '').trim();
+  if (lens) bits.push(`렌즈 ${lens}`);
+  if (e.code) bits.push(`code=${e.code}`);
+  if (e.name) bits.push(`name=${e.name}`);
+  if (!skipMessage && e.message) {
+    const msg = String(e.message).replace(/\s+/g, ' ').trim();
+    if (msg) bits.push(`message=${msg.length > 96 ? `${msg.slice(0, 95)}…` : msg}`);
+  }
+  return bits.join(' · ');
+}
+
 function qrCamErrorMessage_(err) {
   const code = err && err.code;
   const name = err && err.name;
+  const withDetail = (msg, opts) => {
+    const detail = qrCamErrorDetail_(err, opts);
+    return detail ? `${msg} (${detail})` : msg;
+  };
   if (code === 'UNSUPPORTED') return '카메라는 HTTPS(또는 localhost) + getUserMedia 지원 브라우저에서만 동작합니다. 아래 QR 텍스트 붙여넣기를 사용하세요.';
-  if (name === 'NotAllowedError' || name === 'SecurityError') return '카메라 권한이 거부되었습니다. 주소창의 카메라 권한을 허용하거나 아래 QR 텍스트 붙여넣기를 사용하세요.';
-  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return '후면 카메라를 찾을 수 없습니다.';
-  if (name === 'NotReadableError' || name === 'TrackStartError') return '카메라가 다른 앱에서 사용 중입니다.';
-  if (code === 'TRACK_ENDED') return '카메라 스트림이 종료되었습니다.';
-  if (code === 'VIDEO_TIMEOUT') return '카메라 영상 초기화 시간이 초과되었습니다.';
-  if (code === 'VIDEO_STALLED') return `카메라 영상이 멈췄습니다 (${formatVideoDiagnostic(err.diagnostic)}). '렌즈 전환'으로 다른 렌즈를 시도하거나 카메라를 껐다 켜거나 '사진첩에서 불러오기'를 쓰거나 브라우저에서 새로고침 후 다시 시도해 주세요.`;
-  if (code === 'VIDEO_NO_FRAMES') return `카메라 영상이 들어오지 않습니다 (${formatVideoDiagnostic(err.diagnostic)}${err.diagnostic && err.diagnostic.blackFrame ? ' · 검은 화면' : ''}). '렌즈 전환'으로 다른 렌즈를 시도하거나 '사진첩에서 불러오기'를 쓰거나 브라우저에서 새로고침 후 다시 시도해 주세요.`;
-  return `카메라 시작 실패: ${(err && err.message) || err}`;
+  if (name === 'NotAllowedError' || name === 'SecurityError') return withDetail('카메라 권한이 거부되었습니다. 주소창의 카메라 권한을 허용하거나 아래 QR 텍스트 붙여넣기를 사용하세요.');
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return withDetail('후면 카메라를 찾을 수 없습니다.');
+  if (name === 'NotReadableError' || name === 'TrackStartError') return withDetail('카메라가 다른 앱에서 사용 중입니다.');
+  if (code === 'TRACK_ENDED') return withDetail('카메라 스트림이 종료되었습니다. 다른 렌즈를 고르거나 사진첩에서 불러오세요.');
+  if (code === 'LENS_BLACK_FRAME') return withDetail(`선택한 렌즈에서 검은 화면만 나옵니다${err && err.diagnostic ? ` (${formatVideoDiagnostic(err.diagnostic)})` : ''}. 다른 렌즈를 고르거나 사진첩에서 불러오세요.`);
+  if (code === 'VIDEO_TIMEOUT') return withDetail('카메라 영상 초기화 시간이 초과되었습니다.');
+  if (code === 'VIDEO_STALLED') return withDetail(`카메라 영상이 멈췄습니다 (${formatVideoDiagnostic(err.diagnostic)}). '렌즈 전환'으로 다른 렌즈를 시도하거나 카메라를 껐다 켜거나 '사진첩에서 불러오기'를 쓰거나 브라우저에서 새로고침 후 다시 시도해 주세요.`, { skipMessage: true });
+  if (code === 'VIDEO_NO_FRAMES') return withDetail(`카메라 영상이 들어오지 않습니다 (${formatVideoDiagnostic(err.diagnostic)}${err.diagnostic && err.diagnostic.blackFrame ? ' · 검은 화면' : ''}). '렌즈 전환'으로 다른 렌즈를 시도하거나 '사진첩에서 불러오기'를 쓰거나 브라우저에서 새로고침 후 다시 시도해 주세요.`, { skipMessage: true });
+  if (code === 'GUM_ERROR' && err && err.message) return withDetail(`카메라를 시작할 수 없습니다: ${err.message}`);
+  return withDetail(`카메라 시작 실패: ${(err && err.message) || err}`);
 }
 
 function stopQrCamera_(session = qrSession) {
@@ -2939,6 +2960,35 @@ function setQrCamButtons_(running) {
   const startBtn = $('btnQrStartCam');
   if (stopBtn) stopBtn.classList.toggle('hidden', !running);
   if (startBtn) startBtn.classList.toggle('hidden', running);
+}
+
+/** v27: 스캐너 onError(트랙 종료·영상 멈춤 등) 공통 처리 — 배너 상세 표시 + 멈춘 경우 버튼·상태줄 복구. */
+function handleQrCamError_(session, err) {
+  if (!session || qrSession !== session || session.processed) return;
+  const scanner = session.scanner;
+  const running = Boolean(scanner && scanner.isRunning);
+  session.pendingDeviceId = '';
+  const box = $('qrCamError');
+  if (box) {
+    box.dataset.camDiag = '1';
+    box.textContent = qrCamErrorMessage_(err);
+    box.classList.remove('hidden');
+  }
+  if (!running) {
+    setQrCamButtons_(false);
+    const attemptedId = (err && err.deviceId) || '';
+    const cameras = (scanner && typeof scanner.getCameras === 'function' ? scanner.getCameras() : null) || session.cameraInfo?.cameras || [];
+    if (attemptedId) {
+      renderQrLensUi_(session, {
+        ...(session.cameraInfo || {}),
+        cameras,
+        deviceId: attemptedId,
+        pendingDeviceId: ''
+      });
+    }
+    const st = $('qrScanStatus');
+    if (st) st.textContent = '카메라가 중단되었습니다 — 렌즈를 바꾸거나 사진첩에서 불러오세요.';
+  }
 }
 
 /** 모달 닫기/페이지 이탈 시: 카메라 정지 후 이미 수신한 독립 페이지 주행이 있으면 유실 없이 접수한다. */
@@ -3084,7 +3134,7 @@ function openQrScanModal(opts = {}) {
       if (snap.complete && qrSession && !qrSession.processed) finishQrScan_({ manual: false });
     }
   });
-  const session = { collector, scanner: null, processed: false, cameraInfo: null, switching: false };
+  const session = { collector, scanner: null, processed: false, cameraInfo: null, switching: false, pendingDeviceId: '' };
   qrSession = session;
 
   openModal('iDrive QR 스캔', `
@@ -3100,6 +3150,13 @@ function openQrScanModal(opts = {}) {
       <span id="qrLensMeta" class="qr-lens-meta num">${esc(APP_VERSION)}</span>
     </div>
     <div id="qrCamError" class="banner danger hidden" style="margin-bottom:10px"></div>
+    <div class="qr-gallery-pick" style="margin:0 0 8px">
+      <label for="qrGalleryFile" class="btn full" id="qrGalleryModalPick">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><rect x="3" y="4" width="18" height="16"/><path d="M3 16l5-5 4 4 3-3 6 6"/><circle cx="9" cy="9" r="1.4"/></svg>
+        <span>사진첩에서 불러오기</span>
+      </label>
+      <div class="field-hint" style="margin-top:6px">iDrive 화면 캡처·사진에 QR이 보이면 사진첩에서 골라 같은 검증·수신 경로(F11QR v1/v2)로 읽습니다.</div>
+    </div>
     <div class="qr-status-box">
       <div class="qr-status-top">
         <span id="qrScanStatus">카메라 준비 중…</span>
@@ -3113,13 +3170,6 @@ function openQrScanModal(opts = {}) {
       <button type="button" id="btnQrManualEnd" class="btn amber">수동 종료</button>
       <button type="button" id="btnQrStopCam" class="btn">카메라 끄기</button>
       <button type="button" id="btnQrStartCam" class="btn hidden">카메라 켜기</button>
-    </div>
-    <div class="qr-gallery-pick" style="margin-top:10px">
-      <label for="qrGalleryFile" class="btn full" id="qrGalleryModalPick">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><rect x="3" y="4" width="18" height="16"/><path d="M3 16l5-5 4 4 3-3 6 6"/><circle cx="9" cy="9" r="1.4"/></svg>
-        <span>사진첩에서 불러오기</span>
-      </label>
-      <div class="field-hint" style="margin-top:6px">iDrive 화면 캡처·사진에 QR이 보이면 사진첩에서 골라 같은 검증·수신 경로(F11QR v1/v2)로 읽습니다.</div>
     </div>
     <hr class="divider">
     <div class="field">
@@ -3168,8 +3218,8 @@ function openQrScanModal(opts = {}) {
   }
 }
 
-/** QR 스캔 모달의 후면 카메라를 시작한다 (모달 열기·'카메라 켜기' 공용). */
-function startQrCamera_(session = qrSession) {
+/** QR 스캔 모달의 후면 카메라를 시작한다 (모달 열기·'카메라 켜기'·수동 선택 렌즈 재시작 공용). */
+function startQrCamera_(session = qrSession, { pinDeviceId = '' } = {}) {
   if (!session || session.processed) return;
   if (session.scanner && session.scanner.isRunning) return;
   const video = $('qrVideo');
@@ -3177,30 +3227,44 @@ function startQrCamera_(session = qrSession) {
   stopQrCamera_(session);
   const box0 = $('qrCamError');
   if (box0 && box0.dataset.camDiag === '1') { box0.classList.add('hidden'); box0.textContent = ''; delete box0.dataset.camDiag; }
-  session.scanner = createQrScanner({
+  const pinId = String(pinDeviceId || '').trim();
+  session.pendingDeviceId = pinId;
+  const scanner = createQrScanner({
     video,
     onDetect: (text) => handleQrDetectedText_(text),
     onStatus: (info) => handleQrScannerStatus_(session, info),
-    onError: (err) => {
-      const box = $('qrCamError');
-      if (box) { box.dataset.camDiag = '1'; box.textContent = qrCamErrorMessage_(err); box.classList.remove('hidden'); }
-    }
+    onError: (err) => handleQrCamError_(session, err)
   });
+  session.scanner = scanner;
   setQrCamButtons_(true);
   const st = $('qrScanStatus');
-  if (st && session.collector.totalPages === 0) st.textContent = '카메라 준비 중…';
-  session.scanner.start().then(() => {
-    if (qrSession === session && session.collector.totalPages === 0) {
+  if (st && session.collector.totalPages === 0) st.textContent = pinId ? '선택한 렌즈로 카메라 준비 중…' : '카메라 준비 중…';
+  const startPromise = pinId ? scanner.start({ pinDeviceId: pinId }) : scanner.start();
+  startPromise.then(() => {
+    if (qrSession !== session) return;
+    session.pendingDeviceId = '';
+    if (!scanner.isRunning) return; // onError(트랙 종료 등)가 이미 상태를 처리했다
+    if (session.collector.totalPages === 0) {
       const st2 = $('qrScanStatus');
       if (st2) st2.textContent = 'iDrive 화면의 주행요약 QR을 비춰 주세요';
     }
   }).catch((err) => {
     if (qrSession !== session) return;
+    session.pendingDeviceId = '';
     setQrCamButtons_(false);
+    const attemptedId = (err && err.deviceId) || pinId || '';
+    const cameras = (scanner.getCameras ? scanner.getCameras() : null) || session.cameraInfo?.cameras || [];
+    if (attemptedId) {
+      renderQrLensUi_(session, { ...(session.cameraInfo || {}), cameras, deviceId: attemptedId, pendingDeviceId: '' });
+    }
     const box = $('qrCamError');
     if (box) { box.dataset.camDiag = '1'; box.textContent = qrCamErrorMessage_(err); box.classList.remove('hidden'); }
     const st2 = $('qrScanStatus');
-    if (st2 && session.collector.totalPages === 0) st2.textContent = '카메라 영상 없음 · 사진첩에서 불러오기 또는 QR 텍스트 붙여넣기 사용';
+    if (st2 && session.collector.totalPages === 0) {
+      st2.textContent = pinId
+        ? '카메라가 중단되었습니다 — 렌즈를 바꾸거나 사진첩에서 불러오세요.'
+        : '카메라 영상 없음 · 사진첩에서 불러오기 또는 QR 텍스트 붙여넣기 사용';
+    }
   });
 }
 
@@ -3214,23 +3278,30 @@ function handleQrScannerStatus_(session, info) {
     renderQrLensUi_(session, {
       ...(session.cameraInfo || {}),
       cameras: info.cameras || [],
-      deviceId: session.cameraInfo?.deviceId || info.activeDeviceId || ''
+      pendingDeviceId: session.pendingDeviceId || '',
+      deviceId: session.pendingDeviceId || info.activeDeviceId || session.cameraInfo?.deviceId || ''
     });
     return;
   }
   if (phase === 'retrying') {
     const black = info.reason === 'black-frame';
+    const ended = info.reason === 'track-ended';
+    const lensPrefix = info.lensShortLabel ? `${info.lensShortLabel} · ` : '';
     if (st && session.collector.totalPages === 0) {
       st.textContent = black
-        ? `이 렌즈는 검은 화면이라 다음 렌즈로 자동 전환 중 (${info.attempt}/${info.attempts})…`
-        : `카메라 영상이 들어오지 않아 다른 설정·렌즈로 다시 시도 중 (${info.attempt}/${info.attempts})…`;
+        ? `${lensPrefix}이 렌즈는 검은 화면이라 다음 렌즈로 자동 전환 중 (${info.attempt}/${info.attempts})…`
+        : (ended
+          ? `${lensPrefix}카메라 스트림이 종료되어 다음 렌즈로 자동 전환 중 (${info.attempt}/${info.attempts})…`
+          : `카메라 영상이 들어오지 않아 다른 설정·렌즈로 다시 시도 중 (${info.attempt}/${info.attempts})…`);
     }
     if (box) {
       if (info.diagnostic) {
         box.dataset.camDiag = '1';
         box.textContent = black
-          ? `카메라 영상이 검게만 나옵니다 (${formatVideoDiagnostic(info.diagnostic)}) — 다음 렌즈로 자동 전환합니다.`
-          : `카메라 영상 대기 중 (${formatVideoDiagnostic(info.diagnostic)}) — 다른 설정·렌즈로 다시 시도합니다.`;
+          ? `${lensPrefix}카메라 영상이 검게만 나옵니다 (${formatVideoDiagnostic(info.diagnostic)}) — 다음 렌즈로 자동 전환합니다.`
+          : (ended
+            ? `${lensPrefix}카메라 스트림이 종료되었습니다 (${formatVideoDiagnostic(info.diagnostic)}) — 다음 렌즈로 자동 전환합니다.`
+            : `카메라 영상 대기 중 (${formatVideoDiagnostic(info.diagnostic)}) — 다른 설정·렌즈로 다시 시도합니다.`);
         box.classList.remove('hidden');
       } else if (info.error) {
         box.dataset.camDiag = '1';
@@ -3248,13 +3319,15 @@ function handleQrScannerStatus_(session, info) {
       delete box.dataset.camDiag;
     }
     if (phase === 'playing') {
+      session.pendingDeviceId = '';
       renderQrLensUi_(session, {
         deviceId: info.deviceId || '',
         label: info.label || '',
         shortLabel: info.shortLabel || '',
         cameraIndex: info.cameraIndex,
         cameraCount: info.cameraCount,
-        cameras: info.cameras || session.cameraInfo?.cameras || []
+        cameras: info.cameras || session.cameraInfo?.cameras || [],
+        pendingDeviceId: ''
       });
     }
     return;
@@ -3275,12 +3348,17 @@ function renderQrLensUi_(session, patch) {
   if (patch) session.cameraInfo = { ...(session.cameraInfo || {}), ...patch };
   const info = session.cameraInfo || {};
   const cameras = Array.isArray(info.cameras) ? info.cameras : [];
-  const activeIndex = cameras.findIndex((c) => c.deviceId === info.deviceId);
-  const idx = activeIndex >= 0 ? activeIndex : (typeof info.cameraIndex === 'number' ? info.cameraIndex : -1);
+  // v27: 전환 중에는 pendingDeviceId(사용자가 고른 렌즈)를 우선 표시해, 이전 렌즈로 되돌아가 보이지 않게 한다
+  const pendingId = info.pendingDeviceId || '';
+  const desiredId = pendingId || info.deviceId || '';
+  let idx = desiredId ? cameras.findIndex((c) => c.deviceId === desiredId) : -1;
+  if (idx < 0 && !desiredId && typeof info.cameraIndex === 'number') idx = info.cameraIndex;
+  const activeCam = idx >= 0 ? cameras[idx] : null;
+  const shortLabel = (activeCam && activeCam.shortLabel) || info.shortLabel || '';
   const meta = $('qrLensMeta');
   if (meta) {
     const lens = cameras.length
-      ? ` · 렌즈 ${idx >= 0 ? idx + 1 : '-'}/${cameras.length}${info.shortLabel ? ` · ${info.shortLabel}` : ''}`
+      ? ` · 렌즈 ${idx >= 0 ? idx + 1 : '-'}/${cameras.length}${shortLabel ? ` · ${shortLabel}` : ''}`
       : '';
     meta.textContent = `${APP_VERSION}${lens}`;
   }
@@ -3292,9 +3370,17 @@ function renderQrLensUi_(session, patch) {
       if (sel.dataset.sig !== sig) {
         sel.innerHTML = cameras.map((c, i) => `<option value="${esc(c.deviceId)}">렌즈 ${i + 1} · ${esc(c.shortLabel || c.label || `카메라 ${i + 1}`)}</option>`).join('');
         sel.dataset.sig = sig;
+        sel.selectedIndex = -1; // v27: 새 목록에서 장치가 정해지기 전까지 렌즈 1 로 단정하지 않는다
       }
-      if (info.deviceId) sel.value = info.deviceId;
-      if (sel.selectedIndex < 0) sel.selectedIndex = 0;
+      if (desiredId && idx >= 0) {
+        if (sel.value !== desiredId) sel.value = desiredId;
+        if (sel.selectedIndex !== idx) sel.selectedIndex = idx;
+      } else if (desiredId) {
+        // desiredId 가 목록에 없으면(장치 ID 불일치) 임의로 렌즈 1 을 고른 것처럼 보이지 않게 선택을 비운다
+        if (sel.selectedIndex >= 0) sel.selectedIndex = -1;
+      } else if (sel.selectedIndex < 0) {
+        sel.selectedIndex = 0;
+      }
     } else {
       sel.classList.add('hidden');
       sel.innerHTML = '';
@@ -3303,13 +3389,30 @@ function renderQrLensUi_(session, patch) {
   }
 }
 
-/** [렌즈 전환] — 지금 렌즈의 다음 videoinput 카메라로 넘어가 스캐너를 다시 시작한다 (성공한 렌즈는 localStorage 저장). */
+/** [렌즈 전환] — 지금 렌즈의 다음 videoinput 카메라로 넘어가 스캐너를 다시 시작한다 (성공한 렌즈는 localStorage 저장).
+ *  v27: 수동 선택이므로 그 렌즈만 시도하고 실패 시 다른 렌즈로 자동 점프하지 않는다. */
 async function switchQrLens_(session = qrSession) {
   if (!session || session.processed) return;
-  const scanner = session.scanner;
-  if (!scanner || !scanner.isRunning) { startQrCamera_(session); return; }
   if (session.switching) return;
+  const scanner = session.scanner;
+  const cameras = (scanner && typeof scanner.getCameras === 'function' && scanner.getCameras().length
+    ? scanner.getCameras()
+    : (session.cameraInfo?.cameras || []));
+  const curId = (scanner && scanner.activeDeviceId) || session.cameraInfo?.deviceId || '';
+  const curIdx = cameras.findIndex((c) => c.deviceId === curId);
+  const next = cameras.length ? cameras[(curIdx + 1) % cameras.length] : null;
+  const nextId = next ? next.deviceId : '';
+  if (!scanner || !scanner.isRunning) {
+    startQrCamera_(session, nextId ? { pinDeviceId: nextId } : {});
+    return;
+  }
   session.switching = true;
+  session.pendingDeviceId = nextId;
+  if (nextId) {
+    renderQrLensUi_(session, { ...(session.cameraInfo || {}), cameras, pendingDeviceId: nextId, deviceId: nextId });
+  }
+  const box0 = $('qrCamError');
+  if (box0 && box0.dataset.camDiag === '1') { box0.classList.add('hidden'); box0.textContent = ''; delete box0.dataset.camDiag; }
   const btn = $('btnQrSwitchLens');
   if (btn) btn.disabled = true;
   const st = $('qrScanStatus');
@@ -3317,8 +3420,9 @@ async function switchQrLens_(session = qrSession) {
   try {
     const info = await scanner.switchCamera();
     if (qrSession !== session) return;
+    session.pendingDeviceId = '';
     if (info) {
-      renderQrLensUi_(session, { ...info, cameras: info.cameras || session.cameraInfo?.cameras || [] });
+      renderQrLensUi_(session, { ...info, cameras: info.cameras || session.cameraInfo?.cameras || [], pendingDeviceId: '' });
       const box = $('qrCamError');
       if (box && box.dataset.camDiag === '1') { box.classList.add('hidden'); box.textContent = ''; delete box.dataset.camDiag; }
       if (session.collector.totalPages === 0) {
@@ -3328,7 +3432,13 @@ async function switchQrLens_(session = qrSession) {
     }
   } catch (err) {
     if (qrSession !== session) return;
+    session.pendingDeviceId = '';
     setQrCamButtons_(false);
+    const attemptedId = (err && err.deviceId) || nextId || curId;
+    const camsNow = (scanner.getCameras ? scanner.getCameras() : null) || cameras;
+    if (attemptedId) {
+      renderQrLensUi_(session, { ...(session.cameraInfo || {}), cameras: camsNow, deviceId: attemptedId, pendingDeviceId: '' });
+    }
     const box = $('qrCamError');
     if (box) { box.dataset.camDiag = '1'; box.textContent = qrCamErrorMessage_(err); box.classList.remove('hidden'); }
     const st2 = $('qrScanStatus');
@@ -3340,24 +3450,48 @@ async function switchQrLens_(session = qrSession) {
   }
 }
 
-/** <select id="qrCamSelect"> — 사용자가 고른 렌즈로 바로 전환한다. */
+/** <select id="qrCamSelect"> — 사용자가 고른 렌즈로 바로 전환한다.
+ *  v27: 그 렌즈만 시도(자동 우회 없음)하고, 스캐너가 꺼져 있으면 같은 렌즈로 다시 시작한다. */
 async function selectQrLens_(session, deviceId) {
   if (!session || session.processed || !deviceId) return;
-  const scanner = session.scanner;
-  if (!scanner || !scanner.isRunning) { startQrCamera_(session); return; }
   if (session.switching) return;
+  const scanner = session.scanner;
+  if (!scanner || !scanner.isRunning) {
+    startQrCamera_(session, { pinDeviceId: deviceId });
+    return;
+  }
   session.switching = true;
+  session.pendingDeviceId = deviceId;
+  const cameras = (scanner.getCameras ? scanner.getCameras() : null) || session.cameraInfo?.cameras || [];
+  renderQrLensUi_(session, { ...(session.cameraInfo || {}), cameras, pendingDeviceId: deviceId, deviceId });
+  const box0 = $('qrCamError');
+  if (box0 && box0.dataset.camDiag === '1') { box0.classList.add('hidden'); box0.textContent = ''; delete box0.dataset.camDiag; }
   const btn = $('btnQrSwitchLens');
   if (btn) btn.disabled = true;
+  const st = $('qrScanStatus');
+  if (st && session.collector.totalPages === 0) st.textContent = '선택한 렌즈로 전환 중…';
   try {
     const info = await scanner.selectCamera(deviceId);
     if (qrSession !== session) return;
-    if (info) renderQrLensUi_(session, { ...info, cameras: info.cameras || session.cameraInfo?.cameras || [] });
+    session.pendingDeviceId = '';
+    if (info) renderQrLensUi_(session, { ...info, cameras: info.cameras || session.cameraInfo?.cameras || [], pendingDeviceId: '' });
+    const box = $('qrCamError');
+    if (box && box.dataset.camDiag === '1') { box.classList.add('hidden'); box.textContent = ''; delete box.dataset.camDiag; }
+    if (session.collector.totalPages === 0) {
+      const st2 = $('qrScanStatus');
+      if (st2) st2.textContent = 'iDrive 화면의 주행요약 QR을 비춰 주세요';
+    }
   } catch (err) {
     if (qrSession !== session) return;
+    session.pendingDeviceId = '';
     setQrCamButtons_(false);
+    const attemptedId = (err && err.deviceId) || deviceId;
+    const camsNow = (scanner.getCameras ? scanner.getCameras() : null) || cameras;
+    renderQrLensUi_(session, { ...(session.cameraInfo || {}), cameras: camsNow, deviceId: attemptedId, pendingDeviceId: '' });
     const box = $('qrCamError');
     if (box) { box.dataset.camDiag = '1'; box.textContent = qrCamErrorMessage_(err); box.classList.remove('hidden'); }
+    const st2 = $('qrScanStatus');
+    if (st2 && session.collector.totalPages === 0) st2.textContent = '카메라가 중단되었습니다 — 렌즈를 바꾸거나 사진첩에서 불러오세요.';
   } finally {
     session.switching = false;
     const b = $('btnQrSwitchLens');
@@ -4935,7 +5069,7 @@ async function boot() {
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=26').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=27').catch(() => {});
   }
 
   await applyLatestObdOdometer_();

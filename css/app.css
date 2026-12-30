@@ -862,6 +862,7 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 }
 .qr-cam-select:focus { outline: none; border-color: var(--blue); }
 .qr-lens-meta { margin-left: auto; font-size: 10.5px; color: var(--text-mute); letter-spacing: 0.01em; white-space: nowrap; }
+#qrCamError { line-height: 1.5; word-break: break-word; }
 .qr-status-box {
   background: var(--panel-2);
   border: 1px solid var(--border);
