@@ -1454,3 +1454,17 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 /* 전체 기록 페이지네이션 — 더 보기 (+N건) */
 .record-more-btn { margin-top: 4px; }
 .record-more-count { margin-top: -2px; text-align: center; font-size: 10.5px; color: var(--text-mute); letter-spacing: 0.01em; }
+
+/* -------------------------------------------------------------------------- */
+/* v28: OBD 탭 1탭 카드 패턴 통일 — iDrive QR 회수 · 최신 스캔 이력                */
+/*   - 두 카드 모두 .card / .card-header(.has-action) / .list / .record-item    */
+/*   - 기본 최근 3건만 보이고 나머지는 .log-toggle(더 보기 ↔ 접기)로 접힘         */
+/* -------------------------------------------------------------------------- */
+#qrScanCard .card-header, #obdHistoryCard .card-header { margin-bottom: 10px; }
+#qrScanCard .btn-row { gap: 8px; }
+#qrScanCard .btn-row > .btn { padding: 0 8px; font-size: 12.5px; white-space: nowrap; }
+#qrScanCard #qrInboxList { margin-top: 12px; }
+/* 1탭 고속도로 주행 기록(#highwayCard · #tollRecentList)과 같은 최근 목록 간격 */
+#qrInboxList, #obdHistoryList { gap: 6px; }
+#qrInboxList .record-item, #obdHistoryList .record-item { padding: 10px 13px; gap: 4px; }
+#obdHistoryList > .log-toggle, #qrInboxList > .log-toggle { flex: 0 0 auto; }

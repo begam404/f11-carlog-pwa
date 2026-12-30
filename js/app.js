@@ -74,7 +74,7 @@ import { QrTripCollector, createQrScanner, decodeQrFromImageFile, formatVideoDia
 
 const $ = (id) => document.getElementById(id);
 /** 화면에 표시하는 앱 버전 (sw.js CACHE_NAME·index.html ?v= 와 같이 올린다) */
-const APP_VERSION = 'v27';
+const APP_VERSION = 'v28';
 
 const state = {
   settings: {
@@ -97,6 +97,8 @@ const state = {
   activeTab: 'fuel',
   activeSubTab: 'periodic',
   recentLogsExpanded: false, // Tab 3 최근 정비·OBD 로그 접기/펼치기 (기본: 최근 3건)
+  obdHistoryExpanded: false, // v28: OBD 탭 최신 스캔 이력 접기/펼치기 (기본: 최근 3건)
+  qrInboxExpanded: false, // v28: iDrive QR 회수 최근 목록 접기/펼치기 (기본: 최근 3건)
   fuelPriceMode: 'unitPrice', // Tab 1 주유 그래프: 'unitPrice'(원/L, 기본) | 'amount'(원)
   selectedCategory: '전체',
   searchQuery: '',
@@ -1747,7 +1749,8 @@ function injClass_(v) {
   return 'rose';
 }
 
-function hasR4Data_(rec) {
+/** v28: 개별 레코드의 최상위 필드에 R4 진단 값이 있는지 검사한다. */
+function r4HasFields_(rec) {
   if (!rec || typeof rec !== 'object') return false;
   return (
     Number(rec.qr_version) === 2 ||
@@ -1760,17 +1763,39 @@ function hasR4Data_(rec) {
   );
 }
 
+/**
+ * v28: 라이브 `OBD스캔` 28열 행은 R4 컬럼이 없어 값이 `raw_json`(전체 payload JSON) 안에만 있다.
+ * raw_json 을 안전하게 파싱해 최상위 값 우선으로 병합한 사본을 돌려준다(원본 불변, 파싱 실패는 원본 그대로).
+ */
+function mergeScanRawFallback_(rec) {
+  if (!rec || typeof rec !== 'object') return rec;
+  const raw = scanRawObj_(rec);
+  const keys = raw && typeof raw === 'object' ? Object.keys(raw) : [];
+  if (!keys.length) return rec;
+  const merged = { ...raw };
+  for (const [k, v] of Object.entries(rec)) {
+    if (v !== undefined && v !== null && v !== '') merged[k] = v;
+  }
+  return merged;
+}
+
+function hasR4Data_(rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  if (r4HasFields_(rec)) return true;
+  return r4HasFields_(mergeScanRawFallback_(rec));
+}
+
 function pickLatestR4Record_() {
   const candidates = [];
   for (const s of state.obdScans || []) {
-    if (hasR4Data_(s)) candidates.push({ ts: String(s.timestamp || s.scanned_at || ''), rec: s });
+    if (hasR4Data_(s)) candidates.push({ ts: String(s.timestamp || s.scanned_at || ''), rec: mergeScanRawFallback_(s) });
   }
   for (const entry of state.qrTrips || []) {
     const t = entry && entry.payload;
     if (hasR4Data_(t)) {
       candidates.push({
         ts: String(t.scanned_at || entry.received_at || ''),
-        rec: { ...t, ...r4ExtToObdCols(t), dtc_stored: Array.isArray(t.dtc_codes) ? t.dtc_codes.join(',') : (t.dtc_codes || '') }
+        rec: { ...r4ExtToObdCols(t), ...mergeScanRawFallback_(t), dtc_stored: Array.isArray(t.dtc_codes) ? t.dtc_codes.join(',') : (t.dtc_codes || '') }
       });
     }
   }
@@ -1816,8 +1841,8 @@ function renderR4SnapshotCard_() {
     ['레일 최대편차', hasVal_(r.rail_max_dev_bar) ? `${r.rail_max_dev_bar} bar` : '-'],
     ['부스트 최대편차', hasVal_(r.boost_max_dev_bar) ? `${r.boost_max_dev_bar} bar` : '-'],
     ['공회전 MAF', hasVal_(r.idle_maf_kgh) ? `${r.idle_maf_kgh} kg/h` : '-'],
-    ['VTG 오일 나이', hasVal_(r.vtg_oil_age) ? formatNumber(r.vtg_oil_age) : '-'],
-    ['VTG 마모', hasVal_(r.vtg_wear) ? formatNumber(r.vtg_wear) : '-'],
+    ['TC 오일 열화도', hasVal_(r.vtg_oil_age) ? formatNumber(r.vtg_oil_age) : '-'],
+    ['TC 클러치 마모도', hasVal_(r.vtg_wear) ? formatNumber(r.vtg_wear) : '-'],
     ['트립 연료소모', hasVal_(r.trip_fuel_l) ? `${fmtTripFuelL_(r.trip_fuel_l)} L` : '-']
   ];
   const metricHtml = metrics.map(([label, val]) => `
@@ -1972,6 +1997,28 @@ function renderTripMpgCard_() {
   `;
 }
 
+/* v28: OBD 탭 최근 기록 접기 — 최신 스캔 이력 · iDrive QR 회수 공용 (기본 최근 3건) */
+const OBD_RECENT_COLLAPSED_COUNT = 3;
+
+/** 접힌 상태면 최근 limit건만, 펼치면 전체를 돌려준다. */
+function collapseRecentRows_(items, expanded, limit = OBD_RECENT_COLLAPSED_COUNT) {
+  const list = Array.isArray(items) ? items : [];
+  const lim = Math.max(1, Math.round(Number(limit) || OBD_RECENT_COLLAPSED_COUNT));
+  return expanded ? list : list.slice(0, lim);
+}
+
+/** 1탭 `더 보기` 와 같은 .log-toggle 토글 — 접힘 `더 보기 (전체 N건)` ↔ 펼침 `접기 (최근 3건)` (1.5px 선형 SVG) */
+function recentToggleHtml_(id, controls, expanded, total, limit = OBD_RECENT_COLLAPSED_COUNT) {
+  const n = Number(total) || 0;
+  const lim = Math.max(1, Math.round(Number(limit) || OBD_RECENT_COLLAPSED_COUNT));
+  if (!id || n <= lim) return '';
+  return `
+    <button type="button" class="log-toggle record-more-btn" id="${esc(id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-controls="${esc(controls || '')}">
+      <span>${expanded ? `접기 (최근 ${lim}건)` : `더 보기 (전체 ${n}건)`}</span>
+      <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+    </button>`;
+}
+
 function renderTabObd() {
   renderObdAnalysisSummary();
   renderObdResult(state.lastScan);
@@ -1981,7 +2028,10 @@ function renderTabObd() {
   const scanList = state.obdScans || [];
   const tripSegHints = buildTripSegHintMap_(computeTripFuelEfficiency(scanList));
   const list = [...scanList].sort((a, b) => scanStamp_(b).localeCompare(scanStamp_(a)));
-  const shown = list.slice(0, 20);
+  const histExpanded = Boolean(state.obdHistoryExpanded);
+  // v28: 1탭처럼 기본은 최근 3건만 보이고 나머지는 .log-toggle 로 접힘
+  const shown = collapseRecentRows_(list, histExpanded);
+  const histToggleHtml = recentToggleHtml_('obdHistoryToggle', 'obdHistoryList', histExpanded, list.length);
   $('obdHistoryList').innerHTML = shown.length
     ? shown.map((s, idx) => {
       const flags = scanFlags_(s);
@@ -2022,7 +2072,7 @@ function renderTabObd() {
           <div class="record-meta">${metaHtml}</div>
         </div>
       `;
-    }).join('')
+    }).join('') + histToggleHtml
     : '<div class="empty-state">저장된 OBD 스캔 이력이 없습니다.</div>';
 
   $('obdHistoryList').querySelectorAll('[data-obd-row]').forEach((el) => {
@@ -2032,6 +2082,13 @@ function renderTabObd() {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
     });
   });
+  const histToggle = $('obdHistoryToggle');
+  if (histToggle) {
+    histToggle.addEventListener('click', () => {
+      state.obdHistoryExpanded = !state.obdHistoryExpanded;
+      renderTabObd();
+    });
+  }
   renderQrInbox();
 }
 
@@ -2745,7 +2802,10 @@ function renderQrInbox() {
     if (retryBtn) retryBtn.classList.add('hidden');
     return;
   }
-  listEl.innerHTML = list.map((rec, idx) => {
+  // v28: 1탭처럼 기본은 최근 3건만 보이고 나머지는 .log-toggle 로 접힘
+  const expanded = Boolean(state.qrInboxExpanded);
+  const shown = collapseRecentRows_(list, expanded);
+  const rowsHtml = shown.map((rec, idx) => {
     const t = rec.payload || {};
     const timeTxt = formatTripScannedAt_(t);
     const metaLine = [`batch ${rec.batch_id ?? '-'}`, ...qrTripMetaParts_(t)].join(' · ');
@@ -2755,32 +2815,39 @@ function renderQrInbox() {
       <div class="record-item tappable" role="button" tabindex="0" data-qr-row="${idx}" aria-label="${esc(timeTxt)} 데이터 요약 보기">
         <div class="record-top">
           <div class="record-title num">${esc(timeTxt)}</div>
-          <div class="qr-badge-row">
+          <div class="record-side">
             ${vBadge}
             ${qrStatusBadge_(rec.status)}
             ${retryable ? `<button type="button" class="btn sm" data-qr-retry="${esc(rec.tx_id)}">재전송</button>` : ''}
             ${ICON_CHEVRON}
           </div>
         </div>
-        <div class="record-meta">${esc(metaLine)}</div>
-        <div class="record-meta"><span class="qr-txid">${esc(rec.tx_id)}</span>${rec.retries ? ` · 시도 ${rec.retries}회` : ''}</div>
+        <div class="record-meta">${esc(metaLine)}${rec.retries ? ` · 시도 ${rec.retries}회` : ''}</div>
         ${rec.last_error ? `<div class="record-meta qr-err">${esc(rec.last_error)}</div>` : ''}
       </div>
     `;
   }).join('');
+  listEl.innerHTML = rowsHtml + recentToggleHtml_('qrInboxToggle', 'qrInboxList', expanded, list.length);
   const pendingCount = list.filter((r) => r.status === 'FAILED' || r.status === 'QUEUED' || r.status === 'RECEIVED').length;
   if (retryBtn) {
     retryBtn.classList.toggle('hidden', pendingCount === 0);
     retryBtn.textContent = `실패·대기 ${pendingCount}건 재전송`;
   }
   listEl.querySelectorAll('[data-qr-row]').forEach((el) => {
-    const open = () => openQrTripDetailModal_(list[Number(el.dataset.qrRow)]);
+    const open = () => openQrTripDetailModal_(shown[Number(el.dataset.qrRow)]);
     el.addEventListener('click', open);
     el.addEventListener('keydown', (e) => {
       if (e.target && e.target.closest && e.target.closest('button')) return;
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
     });
   });
+  const toggle = $('qrInboxToggle');
+  if (toggle) {
+    toggle.addEventListener('click', () => {
+      state.qrInboxExpanded = !state.qrInboxExpanded;
+      renderQrInbox();
+    });
+  }
   // 재전송 버튼 클릭은 상세 모달을 열지 않는다 (stopPropagation)
   listEl.querySelectorAll('[data-qr-retry]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
@@ -4803,6 +4870,9 @@ async function boot() {
   if ($('btnAllCollectedData')) {
     $('btnAllCollectedData').addEventListener('click', () => openAllCollectedDataModal_('all'));
   }
+  if ($('btnQrAll')) {
+    $('btnQrAll').addEventListener('click', () => openAllCollectedDataModal_('qr'));
+  }
   if ($('btnAllTolls')) {
     $('btnAllTolls').addEventListener('click', () => openTollModal_('all'));
   }
@@ -5069,7 +5139,7 @@ async function boot() {
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=27').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=28').catch(() => {});
   }
 
   await applyLatestObdOdometer_();

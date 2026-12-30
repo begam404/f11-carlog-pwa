@@ -36,15 +36,19 @@ const PKG = JSON.parse(read('package.json'));
 /* -------------------------------------------------------------------------- */
 /* A. 버전 범프 v27 · 무관 영역                                                   */
 /* -------------------------------------------------------------------------- */
-test('A1. v27 버전 범프 일관성 — sw.js · index.html · app.js · package.json · README', () => {
-  assert.ok(SW_JS.includes("const CACHE_NAME = 'f11-carlog-v27';"));
-  assert.ok(!SW_JS.includes('f11-carlog-v26'));
-  assert.equal((INDEX_HTML.match(/\?v=27/g) || []).length, 4, 'index.html ?v=27 는 4곳');
-  assert.ok(!INDEX_HTML.includes('?v=26'));
-  assert.ok(APP_JS.includes("const APP_VERSION = 'v27';"));
-  assert.ok(APP_JS.includes('./sw.js?v=27'));
-  assert.ok(!APP_JS.includes('./sw.js?v=26'));
-  assert.equal(PKG.version, '27.0.0');
+test('A1. v27 버전 범프 일관성 — sw.js · index.html · app.js · package.json · README (v27 이상, 파일 간 버전 동일)', () => {
+  // v28+: 릴리스마다 버전이 올라가므로 v27 이상인지 + 파일 간 버전이 모두 같은지만 확인한다(현재 버전 고정은 최신 릴리스 테스트가 한다)
+  const cache = SW_JS.match(/const CACHE_NAME = 'f11-carlog-v(\d+)';/);
+  assert.ok(cache, 'sw.js CACHE_NAME 형식');
+  const ver = Number(cache[1]);
+  assert.ok(ver >= 27, `버전이 v27 이상이어야 한다: v${ver}`);
+  assert.ok(!SW_JS.includes(`f11-carlog-v${ver - 1}`));
+  assert.equal((INDEX_HTML.match(new RegExp(`\\?v=${ver}`, 'g')) || []).length, 4, `index.html ?v=${ver} 는 4곳`);
+  assert.ok(!INDEX_HTML.includes(`?v=${ver - 1}`));
+  assert.ok(APP_JS.includes(`const APP_VERSION = 'v${ver}';`));
+  assert.ok(APP_JS.includes(`./sw.js?v=${ver}`));
+  assert.ok(!APP_JS.includes(`./sw.js?v=${ver - 1}`));
+  assert.equal(PKG.version, `${ver}.0.0`);
   assert.ok(PKG.scripts.test.includes('tests/test_v27.mjs'));
   assert.ok(read('README.md').includes('**v27**'));
 });
