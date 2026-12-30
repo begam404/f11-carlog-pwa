@@ -8,15 +8,15 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>차계부</title>
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=28">
-  <link rel="icon" type="image/png" sizes="512x512" href="./icons/icon-512.png?v=28">
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=28">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png?v=29">
+  <link rel="icon" type="image/png" sizes="512x512" href="./icons/icon-512.png?v=29">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=29">
   <link rel="stylesheet" href="./css/app.css">
 </head>
 <body>
   <!-- v16 시작 화면: 화이트 스튜디오 F11 전체 화면 (아이콘·문구 없음). 앱 셸 준비 후 app.js 가 페이드아웃 -->
   <div id="appSplash" class="app-splash" aria-hidden="true">
-    <img class="app-splash-car" src="./icons/splash-f11.jpg?v=28" alt="" decoding="async" fetchpriority="high">
+    <img class="app-splash-car" src="./icons/splash-f11.jpg?v=29" alt="" decoding="async" fetchpriority="high">
   </div>
   <header class="app-header">
     <div class="header-row">
@@ -254,12 +254,12 @@
 
     <!-- TAB 4: OBD -->
     <section id="tab-obd" class="tab-panel">
-      <!-- v28: iDrive QR 회수 — 1탭 카드 패턴(card/card-header) · 설명 문구 없음 · 최근 회수 3건 접기 + 더 보기/접기 토글 -->
+      <!-- v28/v29: iDrive QR 회수 — 1탭 카드 패턴 · 실패/대기 건만 목록 표시(성공 건 제외) -->
       <div class="card" id="qrScanCard">
         <div class="card-header has-action">
           <h2 class="card-title">iDrive QR 회수</h2>
           <div class="card-head-side">
-            <span class="card-sub num" id="qrInboxMeta">0건</span>
+            <span class="card-sub num hidden" id="qrInboxMeta"></span>
             <button type="button" class="pill-btn" id="btnQrAll" aria-haspopup="dialog">전체 보기</button>
           </div>
         </div>
@@ -274,11 +274,42 @@
           </button>
         </div>
         <input type="file" id="qrGalleryFile" accept="image/*" multiple class="file-input-native hidden">
-        <div id="qrInboxList" class="list"></div>
+        <div id="qrInboxList" class="list hidden"></div>
         <button id="btnQrRetryAll" class="btn sm full hidden" style="margin-top:10px">실패·대기 건 재전송</button>
       </div>
 
-      <!-- v28: 최신 스캔 이력 — 1탭 카드 패턴 · 기본 최근 3건 접기 + 더 보기/접기 토글 -->
+      <!-- v20/v29: NEXT6 R4 진단 스냅샷 — iDrive QR 회수 바로 아래 · 1·2순위 핵심 기본 + 3순위 보조 더 보기 -->
+      <div id="r4SnapshotCard" class="card">
+        <div class="card-header">
+          <h2 class="card-title">R4 진단 스냅샷</h2>
+          <span class="card-sub" id="r4SnapshotSub">대기 중</span>
+        </div>
+        <div id="r4SnapshotBody">
+          <div class="empty-state">R4 데이터 없음 (NBT v2 인코더 대기)</div>
+        </div>
+      </div>
+
+      <!-- v29: OBD 데이터 분석 — 설명 문구 제거 · 핵심만 기본 + 더 보기(세부 항목) -->
+      <div class="card" id="obdAnalysisCard">
+        <div class="card-header">
+          <h2 class="card-title">OBD 데이터 분석</h2>
+          <span class="card-sub num" id="obdAnalysisMeta"></span>
+        </div>
+        <div id="obdAnalysisSummary"></div>
+      </div>
+
+      <!-- v21/v29: 트립별 구간연비 — 요약=가중평균만 · 최근 1건 + 더 보기(10구간) → 전체 보기 -->
+      <div class="card" id="tripMpgCard">
+        <div class="card-header">
+          <h2 class="card-title">트립별 구간연비</h2>
+          <span class="card-sub num" id="tripMpgMeta">0구간</span>
+        </div>
+        <div id="tripMpgBody">
+          <div class="empty-state">구간연비를 계산할 주행요약이 아직 없습니다.</div>
+        </div>
+      </div>
+
+      <!-- v28/v29: 최신 스캔 이력 — 최근 3건 → 더 보기 10건 → 전체 보기 -->
       <div class="card" id="obdHistoryCard">
         <div class="card-header has-action">
           <h2 class="card-title">최신 스캔 이력</h2>
@@ -290,74 +321,46 @@
         <div id="obdHistoryList" class="list"></div>
       </div>
 
-      <div class="card" id="obdAnalysisCard">
-        <div class="card-header">
-          <h2 class="card-title">OBD 데이터 분석</h2>
-          <span class="card-sub num" id="obdAnalysisMeta"></span>
-        </div>
-        <div id="obdAnalysisSummary"></div>
-      </div>
-
-      <!-- v21: 트립별 구간연비 (OBD스캔 odometer_km/trip_km + fuel_l) -->
-      <div class="card" id="tripMpgCard">
-        <div class="card-header">
-          <h2 class="card-title">트립별 구간연비</h2>
-          <span class="card-sub num" id="tripMpgMeta">0구간</span>
-        </div>
-        <div id="tripMpgBody">
-          <div class="empty-state">구간연비를 계산할 주행요약이 아직 없습니다.</div>
-        </div>
-      </div>
-
-      <div class="obd-action-card">
-        <div class="obd-action-head">
-          <div class="obd-action-title">OBD 스캔</div>
-          <span id="obdConnBadge" class="badge">미연결</span>
+      <!-- v29: OBD 스캔 + 주행요약 가져오기 병합 카드 (맨 아래) -->
+      <div class="card" id="obdScanCard">
+        <div class="card-header has-action">
+          <h2 class="card-title">OBD 스캔</h2>
+          <div class="card-head-side">
+            <span id="obdConnBadge" class="badge">미연결</span>
+          </div>
         </div>
         <button id="btnObdScan" class="btn emerald full big">BLE 스캔</button>
         <button id="btnObdDisconnect" class="btn full hidden">연결 해제</button>
         <div class="progress hidden" id="obdProgressWrap" style="margin-top:10px">
           <div id="obdProgressBar" class="progress-fill info" style="width:0%"></div>
         </div>
-      </div>
-
-      <div id="obdResultCard" class="card hidden">
-        <div class="card-header">
-          <h2 class="card-title">스캔 결과</h2>
-          <span class="card-sub num" id="obdResultTime">-</span>
+        <!-- v29: 스캔 결과 (hidden, 스캔 실행 시 표시) — 구 #obdResultCard -->
+        <div id="obdResultCard" class="scan-result hidden">
+          <div class="card-header">
+            <h2 class="card-title">스캔 결과</h2>
+            <span class="card-sub num" id="obdResultTime">-</span>
+          </div>
+          <div id="obdMetricsGrid" class="metric-grid" style="margin-bottom:10px"></div>
+          <div id="obdDtcBox" style="margin-bottom:10px"></div>
+          <div class="btn-row">
+            <button id="btnSaveObd" class="btn emerald">시트 저장</button>
+            <button id="btnApplyObdOdo" class="btn">주행거리 반영</button>
+          </div>
         </div>
-        <div id="obdMetricsGrid" class="metric-grid" style="margin-bottom:10px"></div>
-        <div id="obdDtcBox" style="margin-bottom:10px"></div>
-        <div class="btn-row">
-          <button id="btnSaveObd" class="btn emerald">시트 저장</button>
-          <button id="btnApplyObdOdo" class="btn">주행거리 반영</button>
+        <div class="obd-merge-sep" role="separator"></div>
+        <div id="tripImportCard" class="obd-import-block">
+          <div class="obd-action-title">주행요약 가져오기</div>
+          <input type="file" id="tripJsonFile" accept=".json,application/json" multiple class="file-input-native hidden">
+          <div class="file-pick-row">
+            <label for="tripJsonFile" class="btn">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
+              <span>파일 선택</span>
+            </label>
+            <span id="tripFileName" class="file-name">선택된 파일 없음</span>
+          </div>
+          <div id="tripImportPreview" class="preview-box hidden"></div>
+          <button id="btnSaveTripJson" class="btn emerald full hidden">저장</button>
         </div>
-      </div>
-
-      <!-- v20: NEXT6 R4 진단 스냅샷 카드 (F11QR v2 확장 필드 — 인젝터·8HP 클러치·TC·IBS·EGR) — v28: OBD 탭 하단(주행요약 가져오기 위) -->
-      <div id="r4SnapshotCard" class="card">
-        <div class="card-header">
-          <h2 class="card-title">R4 진단 스냅샷</h2>
-          <span class="card-sub" id="r4SnapshotSub">대기 중</span>
-        </div>
-        <div id="r4SnapshotBody">
-          <div class="empty-state">R4 데이터 없음 (NBT v2 인코더 대기)</div>
-        </div>
-      </div>
-
-      <!-- v28: 주행요약 가져오기 — OBD 탭 최하단 -->
-      <div class="obd-action-card" id="tripImportCard">
-        <div class="obd-action-title">주행요약 가져오기</div>
-        <input type="file" id="tripJsonFile" accept=".json,application/json" multiple class="file-input-native hidden">
-        <div class="file-pick-row">
-          <label for="tripJsonFile" class="btn">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
-            <span>파일 선택</span>
-          </label>
-          <span id="tripFileName" class="file-name">선택된 파일 없음</span>
-        </div>
-        <div id="tripImportPreview" class="preview-box hidden"></div>
-        <button id="btnSaveTripJson" class="btn emerald full hidden">저장</button>
       </div>
     </section>
   </main>

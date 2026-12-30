@@ -74,7 +74,7 @@ import { QrTripCollector, createQrScanner, decodeQrFromImageFile, formatVideoDia
 
 const $ = (id) => document.getElementById(id);
 /** 화면에 표시하는 앱 버전 (sw.js CACHE_NAME·index.html ?v= 와 같이 올린다) */
-const APP_VERSION = 'v28';
+const APP_VERSION = 'v29';
 
 const state = {
   settings: {
@@ -97,8 +97,11 @@ const state = {
   activeTab: 'fuel',
   activeSubTab: 'periodic',
   recentLogsExpanded: false, // Tab 3 최근 정비·OBD 로그 접기/펼치기 (기본: 최근 3건)
-  obdHistoryExpanded: false, // v28: OBD 탭 최신 스캔 이력 접기/펼치기 (기본: 최근 3건)
-  qrInboxExpanded: false, // v28: iDrive QR 회수 최근 목록 접기/펼치기 (기본: 최근 3건)
+  obdHistoryExpanded: false, // v28: OBD 탭 최신 스캔 이력 접기/펼치기 (기본: 최근 3건 → 더 보기 10건)
+  qrInboxExpanded: false, // v28: iDrive QR 회수 실패·대기 목록 접기/펼치기 (기본: 최근 3건)
+  obdAnalysisExpanded: false, // v29: OBD 데이터 분석 핵심만 기본 + 더 보기(세부 항목)
+  tripMpgExpanded: false, // v29: 트립별 구간연비 최근 1건 기본 + 더 보기(10구간)
+  r4AuxExpanded: false, // v29: R4 진단 스냅샷 1·2순위 핵심 기본 + 3순위 보조 항목 더 보기
   fuelPriceMode: 'unitPrice', // Tab 1 주유 그래프: 'unitPrice'(원/L, 기본) | 'amount'(원)
   selectedCategory: '전체',
   searchQuery: '',
@@ -1492,6 +1495,8 @@ function renderObdAnalysisSummary() {
   }
   const a = analyzeObdScans_(all);
   $('obdAnalysisMeta').textContent = `전체 ${a.total}건`;
+  const expanded = Boolean(state.obdAnalysisExpanded);
+  const hasSub = a.insights.some((it) => Boolean(it.sub));
   const rowsHtml = a.insights.map((it) => {
     const tx = it.scan ? String(it.scan.tx_id || it.scan.scan_id || '') : '';
     const st = OBD_INSIGHT_STATUS[it.status] || OBD_INSIGHT_STATUS.ok;
@@ -1509,14 +1514,14 @@ function renderObdAnalysisSummary() {
           </span>
         </div>
         <div class="obd-insight-val num">${esc(it.value)}</div>
-        ${it.sub ? `<div class="obd-insight-sub num">${esc(it.sub)}</div>` : ''}
-        ${it.note ? `<div class="obd-insight-note num">${esc(it.note)}</div>` : ''}
+        ${expanded && it.sub ? `<div class="obd-insight-sub num">${esc(it.sub)}</div>` : ''}
       </div>`;
   }).join('');
+  // v29: 설명 문구(analysis-note · insight note · analysis-noise) 전부 제거 — 핵심 3항목 기본, 세부(sub)는 더 보기
+  const toggleHtml = hasSub ? moreToggleHtml_('obdAnalysisToggle', 'obdAnalysisSummary', expanded, '더 보기 (세부 항목)', '접기') : '';
   $('obdAnalysisSummary').innerHTML = `
-    <div class="analysis-note num">실주행 ${a.drivingCount}건 기준 · 대기/ACC ${a.idleCount}건 제외</div>
     <div class="obd-insight-list">${rowsHtml}</div>
-    ${a.noiseNote ? `<div class="analysis-noise num">${esc(a.noiseNote)}</div>` : ''}
+    ${toggleHtml}
   `;
   $('obdAnalysisSummary').querySelectorAll('.obd-insight[data-insight-tx]').forEach((el) => {
     const scan = findScanByTx_(el.dataset.insightTx);
@@ -1527,8 +1532,14 @@ function renderObdAnalysisSummary() {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
     });
   });
+  const toggle = $('obdAnalysisToggle');
+  if (toggle) {
+    toggle.addEventListener('click', () => {
+      state.obdAnalysisExpanded = !state.obdAnalysisExpanded;
+      renderObdAnalysisSummary();
+    });
+  }
 }
-
 /* v13: Tab 3 최근 정비·OBD 로그 — 기본 최근 3건 접힘, OBD 행 탭 → 스캔 상세 모달, 더보기/접기 토글 */
 const RECENT_LOGS_COLLAPSED_COUNT = 3;
 
@@ -1817,6 +1828,7 @@ function renderR4SnapshotCard_() {
   const r = picked.rec;
   if (sub) sub.textContent = picked.ts ? formatKstTimestamp_(picked.ts) : '최신';
 
+  // 인젝터 보정량 C1~C4 컴팩트 4칸 (기본 노출)
   const injBoxes = [1, 2, 3, 4].map((n) => {
     const val = r[`inj_c${n}_mg`];
     const cls = hasVal_(val) ? injClass_(val) : '';
@@ -1829,33 +1841,47 @@ function renderR4SnapshotCard_() {
     `;
   }).join('');
 
-  const metrics = [
-    ['오일레벨', hasVal_(r.oil_level_mm) ? `${r.oil_level_mm} mm` : '-'],
-    ['EGR 개도율', hasVal_(r.egr_pct) ? `${r.egr_pct}%` : '-'],
+  const dtcRaw = r.dtc_stored || r.dtc_codes || '';
+  const dtcStr = Array.isArray(dtcRaw) ? dtcRaw.join(', ') : String(dtcRaw).trim();
+  const dtcHtml = dtcStr
+    ? `<span class="badge rose r4-dtc">DTC ${esc(dtcStr)}</span>`
+    : `<span class="badge emerald r4-dtc">DTC 없음</span>`;
+
+  // v29: 1·2순위 핵심 (기본 노출) — DTC · 인젝터 편차 · 레일 최대편차 · DPF 차압/재생 주기 · IBS 전압 · 발전기 최대 · TC · 오일레벨 · 부스트 편차
+  const dpfDiffText = hasVal_(r.diffp_idle_hpa)
+    ? `${r.diffp_idle_hpa} hPa`
+    : (hasVal_(r.dpf_diff_bar) ? `${r.dpf_diff_bar} bar` : '-');
+  const regenCycleText = hasVal_(r.dpf_avg_regen_km)
+    ? `${formatNumber(r.dpf_avg_regen_km)} km`
+    : (hasVal_(r.dpf_dist_since_km) ? `${formatNumber(r.dpf_dist_since_km)} km` : '-');
+  const dpfParts = [dpfDiffText, regenCycleText].filter((v) => v !== '-');
+  const dpfSummaryText = dpfParts.length ? dpfParts.join(' · ') : '-';
+  const coreMetrics = [
     ['인젝터 편차', hasVal_(r.inj_max_dev_mg) ? `${r.inj_max_dev_mg} mg` : '-'],
-    ['IBS 전압', hasVal_(r.ibs_v) ? `${r.ibs_v} V` : '-'],
-    ['IBS 전류', hasVal_(r.ibs_current_a) ? `${r.ibs_current_a} A` : '-'],
-    ['배터리 온도', hasVal_(r.batt_temp_c) ? `${r.batt_temp_c}°C` : '-'],
-    ['발전기 최대', hasVal_(r.alt_max_a) ? `${r.alt_max_a} A` : '-'],
-    ['최고 연료온', hasVal_(r.max_fuel_temp_c) ? `${r.max_fuel_temp_c}°C` : '-'],
     ['레일 최대편차', hasVal_(r.rail_max_dev_bar) ? `${r.rail_max_dev_bar} bar` : '-'],
     ['부스트 최대편차', hasVal_(r.boost_max_dev_bar) ? `${r.boost_max_dev_bar} bar` : '-'],
-    ['공회전 MAF', hasVal_(r.idle_maf_kgh) ? `${r.idle_maf_kgh} kg/h` : '-'],
+    ['오일레벨', hasVal_(r.oil_level_mm) ? `${r.oil_level_mm} mm` : '-'],
+    ['IBS 전압', hasVal_(r.ibs_v) ? `${r.ibs_v} V` : '-'],
+    ['발전기 최대', hasVal_(r.alt_max_a) ? `${r.alt_max_a} A` : '-'],
     ['TC 오일 열화도', hasVal_(r.vtg_oil_age) ? formatNumber(r.vtg_oil_age) : '-'],
     ['TC 클러치 마모도', hasVal_(r.vtg_wear) ? formatNumber(r.vtg_wear) : '-'],
+    ['DPF 차압 / 재생 주기', dpfSummaryText]
+  ];
+  // v29: 3순위 보조 (더 보기 접기) — 최고 연료온 · EGR · 공회전 MAF · IBS 전류 · 배터리 온 · 트립 연료소모 · 8HP 클러치 표
+  const auxMetrics = [
+    ['최고 연료온', hasVal_(r.max_fuel_temp_c) ? `${r.max_fuel_temp_c}°C` : '-'],
+    ['EGR 개도율', hasVal_(r.egr_pct) ? `${r.egr_pct}%` : '-'],
+    ['공회전 MAF', hasVal_(r.idle_maf_kgh) ? `${r.idle_maf_kgh} kg/h` : '-'],
+    ['IBS 전류', hasVal_(r.ibs_current_a) ? `${r.ibs_current_a} A` : '-'],
+    ['배터리 온도', hasVal_(r.batt_temp_c) ? `${r.batt_temp_c}°C` : '-'],
     ['트립 연료소모', hasVal_(r.trip_fuel_l) ? `${fmtTripFuelL_(r.trip_fuel_l)} L` : '-']
   ];
-  const metricHtml = metrics.map(([label, val]) => `
+  const metricHtml_ = (list) => list.map(([label, val]) => `
     <div class="metric-cell">
-      <div class="m-label">${esc(label)}</div>
-      <div class="m-val" style="font-size:13.5px">${esc(val)}</div>
+      <div class="m-label${label.length > 12 ? ' r4-label-wrap' : ''}">${esc(label)}</div>
+      <div class="m-val" style="font-size:${String(val).length > 12 ? '11px' : '13.5px'}">${esc(val)}</div>
     </div>
   `).join('');
-
-  const dtcStr = String(r.dtc_stored || r.dtc_codes || '').trim();
-  const dtcHtml = dtcStr
-    ? `<div style="margin-top:8px"><span class="badge rose">DTC</span> <span style="font-size:11.5px;font-family:ui-monospace,monospace">${esc(dtcStr)}</span></div>`
-    : `<div style="margin-top:8px"><span class="badge emerald">DTC 없음</span></div>`;
 
   const ext = r4ExtToObdCols(r);
   const hasClutch = ['a', 'b', 'c', 'd', 'e'].some((ch) => hasVal_(ext[`clutch_${ch}_fill_mbar`]) || hasVal_(ext[`clutch_${ch}_fast_ms`]));
@@ -1874,15 +1900,29 @@ function renderR4SnapshotCard_() {
     </table>
   ` : '';
 
+  const expanded = Boolean(state.r4AuxExpanded);
+  const toggleHtml = moreToggleHtml_('r4MoreToggle', 'r4AuxBody', expanded, '더 보기 (보조 항목)', '접기');
   el.innerHTML = `
-    <div class="inj-label" style="margin-bottom:4px">인젝터 보정량 (mg/hub · |v| &lt; 1.0 정상 / 1.0~2.49 주의 / ≥ 2.5 점검)</div>
+    <div class="r4-core-head">
+      <div class="inj-label">인젝터 보정량 (mg/hub)</div>
+      ${dtcHtml}
+    </div>
     <div class="inj-grid">${injBoxes}</div>
-    <div class="r4-metric-grid" style="margin-top:8px">${metricHtml}</div>
-    ${dtcHtml}
-    ${clutchHtml}
+    <div class="r4-metric-grid r4-core-grid">${metricHtml_(coreMetrics)}</div>
+    <div id="r4AuxBody" class="r4-aux${expanded ? '' : ' hidden'}">
+      <div class="r4-metric-grid">${metricHtml_(auxMetrics)}</div>
+      ${clutchHtml}
+    </div>
+    ${toggleHtml}
   `;
+  const toggle = $('r4MoreToggle');
+  if (toggle) {
+    toggle.addEventListener('click', () => {
+      state.r4AuxExpanded = !state.r4AuxExpanded;
+      renderR4SnapshotCard_();
+    });
+  }
 }
-
 /* --- v21: 트립별 구간연비 (OBD스캔 odometer_km/trip_km + fuel_l, 0 이모지·기존 card/metric-grid 톤) --- */
 function fmtTripQty_(n) {
   const v = Number(n);
@@ -1946,68 +1986,97 @@ function tripSegHintText_(hint) {
   return '';
 }
 
+function tripSegDeltaText_(s) {
+  return s.precise
+    ? `+${fmtTripQty_(s.distanceKm)} km / 소모 ${fmtTripFuelL_(s.fuelL)}L`
+    : `+${fmtTripQty_(s.distanceKm)} km / -${fmtTripQty_(s.fuelL)} L`;
+}
+
+function tripMpgRowHtml_(s) {
+  return `
+    <div class="trip-mpg-row">
+      <div class="trip-mpg-row-main">
+        <div class="trip-mpg-row-ts num">${esc(shortKst_(s.ts))}</div>
+        <div class="trip-mpg-row-delta num">${esc(tripSegDeltaText_(s))}</div>
+      </div>
+      <div class="trip-mpg-row-val num">${fmtTripMpg_(s.kmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
+    </div>
+  `;
+}
+
 function renderTripMpgCard_() {
   const body = $('tripMpgBody');
   const meta = $('tripMpgMeta');
   if (!body) return;
   const res = computeTripFuelEfficiency(state.obdScans || []);
-  if (meta) meta.textContent = res.segmentCount ? `유효 ${res.segmentCount}구간` : '0구간';
-  const caption = '<div class="field-hint trip-mpg-caption">트립 연료 실측(trip_fuel_l) 우선 · 없으면 탱크 잔량 기준 30km/2L 이상</div>';
+  if (meta) meta.textContent = res.segmentCount ? `${res.segmentCount}구간` : '0구간';
   if (!res.segmentCount) {
-    body.innerHTML = `
-      <div class="empty-state">구간연비를 계산할 주행요약이 아직 없습니다.</div>
-      ${caption}
-    `;
+    body.innerHTML = '<div class="empty-state">구간연비를 계산할 주행요약이 아직 없습니다.</div>';
     return;
   }
-  const latest = res.latest;
-  const segDeltaText_ = (s) => (s.precise
-    ? `+${fmtTripQty_(s.distanceKm)} km / 소모 ${fmtTripFuelL_(s.fuelL)}L`
-    : `+${fmtTripQty_(s.distanceKm)} km / -${fmtTripQty_(s.fuelL)} L`);
-  const rowsHtml = res.recent.map((s) => `
-    <div class="trip-mpg-row">
-      <div class="trip-mpg-row-main">
-        <div class="trip-mpg-row-ts num">${esc(shortKst_(s.ts))}</div>
-        <div class="trip-mpg-row-delta num">${esc(segDeltaText_(s))}</div>
-      </div>
-      <div class="trip-mpg-row-val num">${fmtTripMpg_(s.kmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
-    </div>
-  `).join('');
-  const skippedParts = [];
-  if (res.counts.short) skippedParts.push(`누적 중 ${res.counts.short}건`);
-  if (res.counts.refuel) skippedParts.push(`주유 감지 ${res.counts.refuel}건`);
-  if (res.counts.anomaly) skippedParts.push(`이상치 제외 ${res.counts.anomaly}건`);
-  if (res.counts.reset) skippedParts.push(`기준 재설정 ${res.counts.reset}건`);
+  // v29: 요약은 최근 구간 가중평균값만 · 목록은 최근 1건 기본 → 더 보기(최근 10구간) → 전체 보기 모달
+  const all = res.segments.slice().reverse();
+  const expanded = Boolean(state.tripMpgExpanded);
+  const shown = collapseRecentRows_(all, expanded, TRIP_MPG_COLLAPSED_COUNT);
+  const rowsHtml = shown.map(tripMpgRowHtml_).join('');
+  const allBtnHtml = expanded && all.length > OBD_EXPANDED_LIMIT
+    ? allMoreBtnHtml_('tripMpgAllMore', all.length, '구간')
+    : '';
+  const toggleHtml = recentToggleHtml_('tripMpgToggle', 'tripMpgList', expanded, all.length, TRIP_MPG_COLLAPSED_COUNT);
   body.innerHTML = `
-    <div class="metric-grid trip-mpg-summary">
+    <div class="metric-grid trip-mpg-summary single">
       <div class="metric-cell">
-        <div class="m-label">최근 구간</div>
-        <div class="m-val">${fmtTripMpg_(latest.kmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
-        <div class="trip-mpg-cell-sub num">${esc(shortKst_(latest.ts))} · ${esc(segDeltaText_(latest))}</div>
-      </div>
-      <div class="metric-cell">
-        <div class="m-label">가중 평균 (Σkm / ΣL)</div>
+        <div class="m-label">최근 구간 가중평균</div>
         <div class="m-val">${fmtTripMpg_(res.weightedAvgKmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
-        <div class="trip-mpg-cell-sub num">${res.segmentCount}구간 · ${fmtTripQty_(res.totalDistanceKm)} km / ${fmtTripQty_(res.totalFuelL)} L</div>
+      </div>
+    </div>
+    <div class="trip-mpg-list" id="tripMpgList">${rowsHtml}</div>
+    ${allBtnHtml}
+    ${toggleHtml}
+  `;
+  const toggle = $('tripMpgToggle');
+  if (toggle) {
+    toggle.addEventListener('click', () => {
+      state.tripMpgExpanded = !state.tripMpgExpanded;
+      renderTripMpgCard_();
+    });
+  }
+  const allBtn = $('tripMpgAllMore');
+  if (allBtn) allBtn.addEventListener('click', openTripMpgAllModal_);
+}
+
+function openTripMpgAllModal_() {
+  const res = computeTripFuelEfficiency(state.obdScans || []);
+  if (!res.segmentCount) {
+    openModal('트립별 구간연비 전체', '<div class="empty-state">구간연비를 계산할 주행요약이 아직 없습니다.</div>');
+    return;
+  }
+  const rowsHtml = res.segments.slice().reverse().map(tripMpgRowHtml_).join('');
+  openModal(`트립별 구간연비 전체 (${res.segmentCount}구간)`, `
+    <div class="metric-grid trip-mpg-summary single" style="margin-bottom:10px">
+      <div class="metric-cell">
+        <div class="m-label">최근 구간 가중평균</div>
+        <div class="m-val">${fmtTripMpg_(res.weightedAvgKmPerL)}<span class="trip-mpg-unit"> km/L</span></div>
       </div>
     </div>
     <div class="trip-mpg-list">${rowsHtml}</div>
-    ${skippedParts.length ? `<div class="analysis-noise num">${esc(skippedParts.join(' · '))}</div>` : ''}
-    ${caption}
-  `;
+  `);
 }
 
-/* v28: OBD 탭 최근 기록 접기 — 최신 스캔 이력 · iDrive QR 회수 공용 (기본 최근 3건) */
+/* v28/v29: OBD 탭 접기 — 최신 스캔 이력 · iDrive QR 회수 · 트립별 구간연비 공용 */
 const OBD_RECENT_COLLAPSED_COUNT = 3;
+const OBD_EXPANDED_LIMIT = 10; // v29: 더 보기 펼침은 최근 10건까지
+const TRIP_MPG_COLLAPSED_COUNT = 1; // v29: 트립별 구간연비는 최근 1건만 기본 표시
 
-/** 접힌 상태면 최근 limit건만, 펼치면 전체를 돌려준다. */
-function collapseRecentRows_(items, expanded, limit = OBD_RECENT_COLLAPSED_COUNT) {
+/** 접힌 상태면 최근 limit건만, 펼치면 최근 expandedLimit(기본 10)건을 돌려준다. */
+function collapseRecentRows_(items, expanded, limit = OBD_RECENT_COLLAPSED_COUNT, expandedLimit = OBD_EXPANDED_LIMIT) {
   const list = Array.isArray(items) ? items : [];
   const lim = Math.max(1, Math.round(Number(limit) || OBD_RECENT_COLLAPSED_COUNT));
-  return expanded ? list : list.slice(0, lim);
+  const expLim = Math.max(lim, Math.round(Number(expandedLimit) || OBD_EXPANDED_LIMIT));
+  return expanded ? list.slice(0, expLim) : list.slice(0, lim);
 }
 
-/** 1탭 `더 보기` 와 같은 .log-toggle 토글 — 접힘 `더 보기 (전체 N건)` ↔ 펼침 `접기 (최근 3건)` (1.5px 선형 SVG) */
+/** 1탭 `더 보기` 와 같은 .log-toggle 토글 — 접힘 `더 보기 (전체 N건)` ↔ 펼침 `접기 (최근 L건)` (1.5px 선형 SVG) */
 function recentToggleHtml_(id, controls, expanded, total, limit = OBD_RECENT_COLLAPSED_COUNT) {
   const n = Number(total) || 0;
   const lim = Math.max(1, Math.round(Number(limit) || OBD_RECENT_COLLAPSED_COUNT));
@@ -2015,6 +2084,26 @@ function recentToggleHtml_(id, controls, expanded, total, limit = OBD_RECENT_COL
   return `
     <button type="button" class="log-toggle record-more-btn" id="${esc(id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-controls="${esc(controls || '')}">
       <span>${expanded ? `접기 (최근 ${lim}건)` : `더 보기 (전체 ${n}건)`}</span>
+      <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+    </button>`;
+}
+
+/** v29: 펼친 목록이 10건을 넘을 때 맨 아래 `전체 보기` 버튼 (기존 전체 모달 연결) */
+function allMoreBtnHtml_(id, total, unit = '건') {
+  const n = Number(total) || 0;
+  if (!id || n <= OBD_EXPANDED_LIMIT) return '';
+  return `
+    <button type="button" class="log-toggle record-more-btn record-all-btn" id="${esc(id)}" aria-haspopup="dialog">
+      <span>전체 보기 (총 ${n}${esc(unit)})</span>
+      <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+    </button>`;
+}
+
+/** v29: 라벨을 지정하는 범용 .log-toggle (더 보기 ↔ 접기) — R4 보조 항목 · OBD 데이터 분석 세부 항목 */
+function moreToggleHtml_(id, controls, expanded, expandLabel = '더 보기', collapseLabel = '접기') {
+  return `
+    <button type="button" class="log-toggle record-more-btn" id="${esc(id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-controls="${esc(controls || '')}">
+      <span>${esc(expanded ? collapseLabel : expandLabel)}</span>
       <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
     </button>`;
 }
@@ -2032,6 +2121,10 @@ function renderTabObd() {
   // v28: 1탭처럼 기본은 최근 3건만 보이고 나머지는 .log-toggle 로 접힘
   const shown = collapseRecentRows_(list, histExpanded);
   const histToggleHtml = recentToggleHtml_('obdHistoryToggle', 'obdHistoryList', histExpanded, list.length);
+  // v29: 펼친 10건 아래 전체 보기(>10건) → 기존 전체 회수 데이터 모달
+  const histAllBtnHtml = histExpanded && list.length > OBD_EXPANDED_LIMIT
+    ? allMoreBtnHtml_('obdHistoryAllMore', list.length)
+    : '';
   $('obdHistoryList').innerHTML = shown.length
     ? shown.map((s, idx) => {
       const flags = scanFlags_(s);
@@ -2072,7 +2165,7 @@ function renderTabObd() {
           <div class="record-meta">${metaHtml}</div>
         </div>
       `;
-    }).join('') + histToggleHtml
+    }).join('') + histAllBtnHtml + histToggleHtml
     : '<div class="empty-state">저장된 OBD 스캔 이력이 없습니다.</div>';
 
   $('obdHistoryList').querySelectorAll('[data-obd-row]').forEach((el) => {
@@ -2089,6 +2182,8 @@ function renderTabObd() {
       renderTabObd();
     });
   }
+  const histAllBtn = $('obdHistoryAllMore');
+  if (histAllBtn) histAllBtn.addEventListener('click', () => openAllCollectedDataModal_('all'));
   renderQrInbox();
 }
 
@@ -2789,27 +2884,42 @@ function qrTripMetaParts_(trip) {
   return parts;
 }
 
+/** v29: QR 회수함에서 목록에 보여줄 상태 — 업로드 실패/대기(FAILED · QUEUED · RECEIVED)만. UPLOADED·DUPLICATE 성공 건 제외 */
+function isQrPendingStatus_(status) {
+  return status === 'FAILED' || status === 'QUEUED' || status === 'RECEIVED';
+}
+
 function renderQrInbox() {
   const listEl = $('qrInboxList');
   const metaEl = $('qrInboxMeta');
   const retryBtn = $('btnQrRetryAll');
   if (!listEl || !metaEl) return;
-  const list = [...(state.qrTrips || [])].sort((a, b) =>
+  const all = [...(state.qrTrips || [])].sort((a, b) =>
     String(b.received_at || '').localeCompare(String(a.received_at || '')) || String(a.tx_id || '').localeCompare(String(b.tx_id || '')));
-  metaEl.textContent = `${list.length}건`;
+  // v29: 목록에는 업로드 실패/대기 건만 표시 — UPLOADED·DUPLICATE 성공 건은 제외
+  const list = all.filter((r) => isQrPendingStatus_(r.status));
+  if (metaEl) {
+    metaEl.textContent = list.length ? `대기/실패 ${list.length}건` : '';
+    if (metaEl.classList) metaEl.classList.toggle('hidden', list.length === 0);
+  }
   if (!list.length) {
-    listEl.innerHTML = '<div class="empty-state">QR로 회수한 주행요약이 없습니다.</div>';
-    if (retryBtn) retryBtn.classList.add('hidden');
+    // 실패/대기 0건이면 목록 비움·숨김 (깔끔한 카드 유지), 재전송 버튼도 숨김
+    listEl.innerHTML = '';
+    if (listEl.classList) listEl.classList.add('hidden');
+    if (retryBtn) {
+      retryBtn.classList.add('hidden');
+      retryBtn.textContent = '';
+    }
     return;
   }
-  // v28: 1탭처럼 기본은 최근 3건만 보이고 나머지는 .log-toggle 로 접힘
+  if (listEl.classList) listEl.classList.remove('hidden');
+  // v28: 1탭처럼 기본은 최근 3건만 보이고 나머지는 .log-toggle 로 접힘 (v29: 펼치면 10건 → 전체 보기)
   const expanded = Boolean(state.qrInboxExpanded);
   const shown = collapseRecentRows_(list, expanded);
   const rowsHtml = shown.map((rec, idx) => {
     const t = rec.payload || {};
     const timeTxt = formatTripScannedAt_(t);
     const metaLine = [`batch ${rec.batch_id ?? '-'}`, ...qrTripMetaParts_(t)].join(' · ');
-    const retryable = rec.status === 'FAILED' || rec.status === 'QUEUED' || rec.status === 'RECEIVED';
     const vBadge = Number(t.qr_version) === 2 ? '<span class="badge amber">v2</span>' : '';
     return `
       <div class="record-item tappable" role="button" tabindex="0" data-qr-row="${idx}" aria-label="${esc(timeTxt)} 데이터 요약 보기">
@@ -2818,7 +2928,7 @@ function renderQrInbox() {
           <div class="record-side">
             ${vBadge}
             ${qrStatusBadge_(rec.status)}
-            ${retryable ? `<button type="button" class="btn sm" data-qr-retry="${esc(rec.tx_id)}">재전송</button>` : ''}
+            <button type="button" class="btn sm" data-qr-retry="${esc(rec.tx_id)}">재전송</button>
             ${ICON_CHEVRON}
           </div>
         </div>
@@ -2827,11 +2937,13 @@ function renderQrInbox() {
       </div>
     `;
   }).join('');
-  listEl.innerHTML = rowsHtml + recentToggleHtml_('qrInboxToggle', 'qrInboxList', expanded, list.length);
-  const pendingCount = list.filter((r) => r.status === 'FAILED' || r.status === 'QUEUED' || r.status === 'RECEIVED').length;
+  const allBtnHtml = expanded && list.length > OBD_EXPANDED_LIMIT
+    ? allMoreBtnHtml_('qrInboxAllMore', list.length)
+    : '';
+  listEl.innerHTML = rowsHtml + allBtnHtml + recentToggleHtml_('qrInboxToggle', 'qrInboxList', expanded, list.length);
   if (retryBtn) {
-    retryBtn.classList.toggle('hidden', pendingCount === 0);
-    retryBtn.textContent = `실패·대기 ${pendingCount}건 재전송`;
+    retryBtn.classList.toggle('hidden', false);
+    retryBtn.textContent = `실패·대기 ${list.length}건 재전송`;
   }
   listEl.querySelectorAll('[data-qr-row]').forEach((el) => {
     const open = () => openQrTripDetailModal_(shown[Number(el.dataset.qrRow)]);
@@ -2848,6 +2960,8 @@ function renderQrInbox() {
       renderQrInbox();
     });
   }
+  const allBtn = $('qrInboxAllMore');
+  if (allBtn) allBtn.addEventListener('click', () => openAllCollectedDataModal_('qr'));
   // 재전송 버튼 클릭은 상세 모달을 열지 않는다 (stopPropagation)
   listEl.querySelectorAll('[data-qr-retry]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
@@ -5139,7 +5253,7 @@ async function boot() {
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=28').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=29').catch(() => {});
   }
 
   await applyLatestObdOdometer_();

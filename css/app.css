@@ -1468,3 +1468,41 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 #qrInboxList, #obdHistoryList { gap: 6px; }
 #qrInboxList .record-item, #obdHistoryList .record-item { padding: 10px 13px; gap: 4px; }
 #obdHistoryList > .log-toggle, #qrInboxList > .log-toggle { flex: 0 0 auto; }
+
+/* -------------------------------------------------------------------------- */
+/* v29: OBD 탭 개편 — R4 1·2순위 기본 + 3순위 보조 더 보기 · 트립연비 요약     */
+/*   · OBD 데이터 분석 접기 · OBD 스캔 + 주행요약 가져오기 병합 카드          */
+/* -------------------------------------------------------------------------- */
+.r4-core-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.r4-core-head .inj-label { margin: 0; }
+.r4-core-grid { margin-top: 8px; }
+.r4-aux { margin-top: 8px; }
+.r4-aux .clutch-table { margin-top: 8px; }
+#r4SnapshotBody > .log-toggle { margin-top: 8px; }
+
+#obdAnalysisSummary > .log-toggle { margin-top: 10px; }
+
+.trip-mpg-summary.single { grid-template-columns: 1fr; }
+#tripMpgBody > .trip-mpg-list { margin-top: 0; }
+#tripMpgBody > .record-all-btn { margin-top: 8px; }
+#tripMpgBody > .log-toggle { margin-top: 8px; }
+#tripMpgBody > .record-all-btn + .log-toggle { margin-top: 4px; }
+
+#obdScanCard { display: flex; flex-direction: column; gap: 10px; }
+#obdScanCard > .card-header { margin-bottom: 0; }
+#obdScanCard .scan-result {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 12px;
+}
+#obdScanCard .scan-result .card-header { margin-bottom: 10px; }
+.obd-merge-sep { height: 1px; background: var(--border); margin: 2px 0; }
+.obd-import-block { display: flex; flex-direction: column; gap: 10px; }
+
+.record-all-btn { color: #A9BCF5; }
+.record-all-btn:hover { color: #C7D4FA; }
+.record-all-btn .chev { transform: none; }
+.r4-metric-grid .metric-cell .m-label.r4-label-wrap { white-space: normal; line-height: 1.15; }
+.r4-core-grid .metric-cell { padding: 7px 9px; }
+#r4SnapshotBody > .log-toggle { margin-top: 6px; }
