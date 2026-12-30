@@ -74,7 +74,7 @@ import { QrTripCollector, createQrScanner, decodeQrFromImageFile, formatVideoDia
 
 const $ = (id) => document.getElementById(id);
 /** 화면에 표시하는 앱 버전 (sw.js CACHE_NAME·index.html ?v= 와 같이 올린다) */
-const APP_VERSION = 'v30';
+const APP_VERSION = 'v31';
 
 const state = {
   settings: {
@@ -1770,8 +1770,29 @@ function r4HasFields_(rec) {
     hasVal_(rec.ibs_v) || hasVal_(rec.ibs_current_a) || hasVal_(rec.batt_temp_c) || hasVal_(rec.alt_max_a) ||
     hasVal_(rec.max_fuel_temp_c) || hasVal_(rec.rail_max_dev_bar) || hasVal_(rec.boost_max_dev_bar) ||
     hasVal_(rec.idle_maf_kgh) || hasVal_(rec.clutch_a_fill_mbar) || Array.isArray(rec.clutch_fill_mbar) ||
+    hasVal_(rec.clutch_a_adapt_mbar) || Array.isArray(rec.clutch_adapt_mbar) ||
+    hasVal_(rec.clutch_a_adapt_ms) || Array.isArray(rec.clutch_adapt_ms) ||
     hasVal_(rec.vtg_oil_age) || hasVal_(rec.vtg_wear) || hasVal_(rec.trip_fuel_l)
   );
+}
+
+/* v31: bit21 8HP 클러치 적응값 — 평면 키(clutch_a..e_adapt_mbar/ms) 우선, 없으면 배열(clutch_adapt_mbar/ms) */
+function clutchAdaptVal_(rec, ch, kind) {
+  if (!rec || typeof rec !== 'object') return null;
+  const flat = rec[`clutch_${ch}_adapt_${kind}`];
+  if (hasVal_(flat)) return flat;
+  const arr = rec[`clutch_adapt_${kind}`];
+  if (Array.isArray(arr)) {
+    const idx = ['a', 'b', 'c', 'd', 'e'].indexOf(ch);
+    if (idx >= 0 && hasVal_(arr[idx])) return arr[idx];
+  }
+  return null;
+}
+
+function clutchAdaptText_(v) {
+  if (!hasVal_(v)) return '-';
+  const n = Number(v);
+  return Number.isFinite(n) ? formatNumber(Number.isInteger(n) ? n : Math.round(n * 10) / 10, Number.isInteger(n) ? 0 : 1) : String(v);
 }
 
 /**
@@ -1863,6 +1884,16 @@ function r4DiagSpec_(key) {
     case 'post_ic_c': return ['인터쿨러 후단', '°C'];
     case 'fuel_level_pct': return ['연료레벨', '%'];
     case 'vin': return ['VIN', ''];
+    case 'clutch_a_adapt_mbar': return ['8HP 적응값 A 압력', 'mbar'];
+    case 'clutch_b_adapt_mbar': return ['8HP 적응값 B 압력', 'mbar'];
+    case 'clutch_c_adapt_mbar': return ['8HP 적응값 C 압력', 'mbar'];
+    case 'clutch_d_adapt_mbar': return ['8HP 적응값 D 압력', 'mbar'];
+    case 'clutch_e_adapt_mbar': return ['8HP 적응값 E 압력', 'mbar'];
+    case 'clutch_a_adapt_ms': return ['8HP 적응값 A 시간', 'ms'];
+    case 'clutch_b_adapt_ms': return ['8HP 적응값 B 시간', 'ms'];
+    case 'clutch_c_adapt_ms': return ['8HP 적응값 C 시간', 'ms'];
+    case 'clutch_d_adapt_ms': return ['8HP 적응값 D 시간', 'ms'];
+    case 'clutch_e_adapt_ms': return ['8HP 적응값 E 시간', 'ms'];
     default: return null;
   }
 }
@@ -1877,7 +1908,10 @@ function r4DefaultShownKeys_() {
     'max_fuel_temp_c', 'egr_pct', 'idle_maf_kgh', 'ibs_current_a', 'batt_temp_c', 'trip_fuel_l',
     'clutch_fill_mbar', 'clutch_fast_ms',
     'clutch_a_fill_mbar', 'clutch_b_fill_mbar', 'clutch_c_fill_mbar', 'clutch_d_fill_mbar', 'clutch_e_fill_mbar',
-    'clutch_a_fast_ms', 'clutch_b_fast_ms', 'clutch_c_fast_ms', 'clutch_d_fast_ms', 'clutch_e_fast_ms'
+    'clutch_a_fast_ms', 'clutch_b_fast_ms', 'clutch_c_fast_ms', 'clutch_d_fast_ms', 'clutch_e_fast_ms',
+    'clutch_adapt_mbar', 'clutch_adapt_ms',
+    'clutch_a_adapt_mbar', 'clutch_b_adapt_mbar', 'clutch_c_adapt_mbar', 'clutch_d_adapt_mbar', 'clutch_e_adapt_mbar',
+    'clutch_a_adapt_ms', 'clutch_b_adapt_ms', 'clutch_c_adapt_ms', 'clutch_d_adapt_ms', 'clutch_e_adapt_ms'
   ]);
 }
 
@@ -2083,6 +2117,22 @@ function renderR4SnapshotCard_() {
       </tbody>
     </table>
   ` : '';
+  // v31: bit21 8HP 클러치 적응값 (mbar / ms) — 값이 하나라도 있을 때만 표시, 없으면 기존과 동일
+  const hasAdapt = ['a', 'b', 'c', 'd', 'e'].some((ch) => hasVal_(clutchAdaptVal_(r, ch, 'mbar')) || hasVal_(clutchAdaptVal_(r, ch, 'ms')));
+  const adaptHtml = hasAdapt ? `
+    <table class="clutch-table clutch-adapt-table">
+      <thead><tr><th>8HP 적응값 (mbar / ms)</th><th>압력 (mbar)</th><th>시간 (ms)</th></tr></thead>
+      <tbody>
+        ${['a', 'b', 'c', 'd', 'e'].map((ch, idx) => `
+          <tr>
+            <td>Clutch ${['A', 'B', 'C', 'D', 'E'][idx]}</td>
+            <td>${esc(clutchAdaptText_(clutchAdaptVal_(r, ch, 'mbar')))}</td>
+            <td>${esc(clutchAdaptText_(clutchAdaptVal_(r, ch, 'ms')))}</td>
+          </tr>
+        `).join('')}
+      </tbody>
+    </table>
+  ` : '';
 
   // v30: 더 보기 펼침 = 그 레코드의 모든 진단 데이터(기본 화면 제외 나머지 v1·v2 필드 + raw_json 중첩) — 없으면 토글 숨김
   const expanded = Boolean(state.r4AuxExpanded);
@@ -2101,6 +2151,7 @@ function renderR4SnapshotCard_() {
     <div class="inj-grid">${injBoxes}</div>
     <div class="r4-metric-grid r4-core-grid">${metricHtml_(defaultMetrics)}</div>
     ${clutchHtml ? `<div class="r4-clutch">${clutchHtml}</div>` : ''}
+    ${adaptHtml ? `<div class="r4-clutch r4-clutch-adapt">${adaptHtml}</div>` : ''}
     ${diagHtml}
   `;
   const toggle = $('r4MoreToggle');
@@ -5450,7 +5501,7 @@ async function boot() {
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=30').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=31').catch(() => {});
   }
 
   await applyLatestObdOdometer_();
